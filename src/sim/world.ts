@@ -335,17 +335,14 @@ export class World {
 
   private steerCells(cells: CellState[], dirX: number, dirY: number): void {
     const mag = Math.hypot(dirX, dirY);
-    // Preserve analog magnitude (joystick 0–1); mouse world deltas clamp to full speed.
-    // Dead zone kills 1px finger jitter.
-    const speedScale = mag < 0.12 ? 0 : Math.min(1, mag);
+    // dir is already 0–1 magnitude (joystick or distance-scaled mouse).
+    // Tiny dead zone kills 1px finger / mouse jitter without adding lag.
+    const speedScale = mag < 0.04 ? 0 : Math.min(1, mag);
     const nx = mag > 1e-4 ? dirX / mag : 0;
     const ny = mag > 1e-4 ? dirY / mag : 0;
+    const k = Math.min(1, PHYSICS.friction * TICK_DT);
     for (const c of cells) {
       const spd = speedForMass(c.mass) * speedScale;
-      // Bigger cells accelerate more slowly → heavier glide without snapping
-      const rate =
-        PHYSICS.steerRate / Math.pow(Math.max(c.mass / PLAYER.startMass, 1), PHYSICS.steerMassExponent);
-      const k = 1 - Math.exp(-rate * TICK_DT);
       c.vx += (nx * spd - c.vx) * k;
       c.vy += (ny * spd - c.vy) * k;
     }

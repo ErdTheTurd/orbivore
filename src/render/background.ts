@@ -12,6 +12,10 @@ export class Background {
     /* static */
   }
 
+  /**
+   * Clears the full device-pixel canvas, paints the wash + grid in CSS space,
+   * then leaves the context in world space (with DPR baked into the transform).
+   */
   draw(
     ctx: CanvasRenderingContext2D,
     camX: number,
@@ -21,22 +25,23 @@ export class Background {
     zoom: number,
     dpr = 1,
   ): void {
+    // CRITICAL: clear in true device pixels. Filling only CSS-sized extents under
+    // an identity transform leaves the rest of a HiDPI canvas uncleared → smear.
     ctx.setTransform(1, 0, 0, 1, 0, 0);
-    // Soft vertical wash — still flat, just not a dead slab
-    const g = ctx.createLinearGradient(0, 0, 0, viewH);
+    const g = ctx.createLinearGradient(0, 0, 0, ctx.canvas.height);
     g.addColorStop(0, '#f5f6f3');
     g.addColorStop(0.55, COLORS.arena);
     g.addColorStop(1, '#eceee9');
     ctx.fillStyle = g;
-    ctx.fillRect(0, 0, viewW, viewH);
+    ctx.fillRect(0, 0, ctx.canvas.width, ctx.canvas.height);
 
-    // Screen-space grid aligned to device pixels → no shimmer while panning/zooming
+    // Screen-space grid in CSS pixels (DPR scale applied)
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     const worldStep = 50;
     const screenStep = worldStep * zoom;
     if (screenStep >= 6) {
       const originX = viewW / 2 - camX * zoom;
       const originY = viewH / 2 - camY * zoom;
-      // Fade lines slightly when zoomed so they stay soft, not harsh
       const fade = this.reducedMotion
         ? 1
         : Math.min(1, Math.max(0.35, (screenStep - 6) / 18));
@@ -44,8 +49,7 @@ export class Background {
       ctx.beginPath();
       ctx.strokeStyle = COLORS.grid;
       ctx.globalAlpha = fade;
-      // Hairline in CSS pixels, snapped after DPR scale in caller; keep 1 CSS px
-      ctx.lineWidth = Math.max(1, 1 / Math.max(dpr, 1));
+      ctx.lineWidth = 1;
 
       const x0 = originX % screenStep;
       const startX = x0 > 0 ? x0 - screenStep : x0;
@@ -65,8 +69,15 @@ export class Background {
       ctx.restore();
     }
 
-    // World border in camera space
-    ctx.setTransform(zoom, 0, 0, zoom, viewW / 2 - camX * zoom, viewH / 2 - camY * zoom);
+    // World border — DPR is part of the camera matrix so strokes stay crisp
+    ctx.setTransform(
+      zoom * dpr,
+      0,
+      0,
+      zoom * dpr,
+      dpr * (viewW / 2 - camX * zoom),
+      dpr * (viewH / 2 - camY * zoom),
+    );
     ctx.strokeStyle = COLORS.border;
     ctx.lineWidth = 4;
     ctx.strokeRect(12, 12, WORLD.width - 24, WORLD.height - 24);

@@ -104,14 +104,14 @@ export class Camera {
     this.vz = 0;
   }
 
-  apply(ctx: CanvasRenderingContext2D, viewW: number, viewH: number): void {
+  apply(ctx: CanvasRenderingContext2D, viewW: number, viewH: number, dpr = 1): void {
     ctx.setTransform(
-      this.zoom,
+      this.zoom * dpr,
       0,
       0,
-      this.zoom,
-      viewW / 2 - this.x * this.zoom,
-      viewH / 2 - this.y * this.zoom,
+      this.zoom * dpr,
+      dpr * (viewW / 2 - this.x * this.zoom),
+      dpr * (viewH / 2 - this.y * this.zoom),
     );
   }
 

@@ -180,8 +180,7 @@ export class Renderer {
   draw(world: World): void {
     const ctx = this.ctx;
     const a = this.alpha;
-    ctx.setTransform(this.dpr, 0, 0, this.dpr, 0, 0);
-
+    // Background clears the full device-pixel canvas, then leaves world+DPR transform set.
     this.background.draw(
       ctx,
       this.camera.x,
@@ -245,7 +244,6 @@ export class Renderer {
 
     this.drawMergeGhosts(ctx);
     this.particles.draw(ctx);
-    ctx.setTransform(this.dpr, 0, 0, this.dpr, 0, 0);
   }
 
   private drawEjectile(ctx: CanvasRenderingContext2D, e: EjectileState, x: number, y: number): void {

@@ -190,10 +190,8 @@ export class Game {
       this.renderer.draw(this.world);
       this.onHud?.();
     } else {
-      const ctx = this.renderer.ctx;
-      ctx.setTransform(this.renderer.dpr, 0, 0, this.renderer.dpr, 0, 0);
       this.renderer.background.draw(
-        ctx,
+        this.renderer.ctx,
         2600,
         2600,
         this.renderer.width,
