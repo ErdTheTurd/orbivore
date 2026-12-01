@@ -1,17 +1,14 @@
 :root {
-  --bg-deep: #071018;
-  --bg-mid: #0e2433;
-  --accent: #26d0ce;
-  --accent-hot: #ff7a59;
-  --accent-gold: #f0c75e;
-  --ink: #e8f4f8;
-  --mute: #7a98a8;
-  --danger: #ff5e78;
-  --panel: rgba(8, 22, 32, 0.78);
-  --panel-border: rgba(38, 208, 206, 0.22);
-  --font-display: 'Syne', system-ui, sans-serif;
-  --font-body: 'Outfit', system-ui, sans-serif;
-  color-scheme: dark;
+  --arena: #f4f4f2;
+  --ink: #1a1a1a;
+  --mute: #666666;
+  --panel: rgba(30, 30, 30, 0.72);
+  --accent: #2b6cb0;
+  --danger: #c53030;
+  --card: #ffffff;
+  --border: #d8d8d4;
+  --font: 'Outfit', system-ui, sans-serif;
+  color-scheme: light;
 }
 
 * {
@@ -25,9 +22,9 @@ body {
   width: 100%;
   height: 100%;
   overflow: hidden;
-  background: var(--bg-deep);
+  background: var(--arena);
   color: var(--ink);
-  font-family: var(--font-body);
+  font-family: var(--font);
   user-select: none;
   touch-action: none;
 }
@@ -58,24 +55,23 @@ canvas#game {
 
 .leaderboard {
   position: absolute;
-  top: max(12px, env(safe-area-inset-top));
-  right: max(12px, env(safe-area-inset-right));
-  min-width: 160px;
-  padding: 12px 14px;
-  border-radius: 16px;
+  top: max(10px, env(safe-area-inset-top));
+  right: max(10px, env(safe-area-inset-right));
+  min-width: 148px;
+  padding: 10px 12px;
+  border-radius: 4px;
   background: var(--panel);
-  border: 1px solid var(--panel-border);
-  backdrop-filter: blur(10px);
-  box-shadow: 0 12px 40px rgba(0, 0, 0, 0.35);
+  color: #fff;
 }
 
 .leaderboard h2 {
-  margin: 0 0 8px;
-  font-family: var(--font-display);
-  font-size: 13px;
-  letter-spacing: 0.08em;
+  margin: 0 0 6px;
+  font-size: 12px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
   text-transform: uppercase;
-  color: var(--accent);
+  color: #fff;
+  opacity: 0.85;
 }
 
 .leaderboard ol {
@@ -87,69 +83,64 @@ canvas#game {
 .leaderboard li {
   display: flex;
   justify-content: space-between;
-  gap: 12px;
-  font-size: 13px;
-  padding: 3px 0;
-  color: var(--mute);
+  gap: 10px;
+  font-size: 12px;
+  padding: 2px 0;
+  color: rgba(255, 255, 255, 0.85);
 }
 
 .leaderboard li.you {
-  color: var(--accent-gold);
+  color: #fff;
   font-weight: 700;
 }
 
 .leaderboard .mass {
   font-variant-numeric: tabular-nums;
-  color: inherit;
-  opacity: 0.85;
+  opacity: 0.9;
 }
 
 .mass-chip {
   position: absolute;
-  top: max(12px, env(safe-area-inset-top));
+  bottom: max(12px, env(safe-area-inset-bottom));
   left: max(12px, env(safe-area-inset-left));
-  padding: 10px 14px;
-  border-radius: 999px;
+  padding: 6px 10px;
+  border-radius: 4px;
   background: var(--panel);
-  border: 1px solid var(--panel-border);
+  color: #fff;
   font-weight: 700;
-  font-size: 14px;
-  letter-spacing: 0.02em;
-  backdrop-filter: blur(10px);
+  font-size: 13px;
 }
 
 .fps-chip {
   position: absolute;
   bottom: max(12px, env(safe-area-inset-bottom));
-  left: max(12px, env(safe-area-inset-left));
-  padding: 6px 10px;
-  border-radius: 10px;
+  right: max(12px, env(safe-area-inset-right));
+  padding: 4px 8px;
+  border-radius: 4px;
   background: rgba(0, 0, 0, 0.35);
-  color: var(--mute);
+  color: #fff;
   font-size: 11px;
   font-variant-numeric: tabular-nums;
+  opacity: 0.7;
 }
 
 .mute-btn {
   position: absolute;
-  top: max(12px, env(safe-area-inset-top));
-  left: 50%;
-  transform: translateX(-50%);
-  border: 1px solid var(--panel-border);
+  top: max(10px, env(safe-area-inset-top));
+  left: max(10px, env(safe-area-inset-left));
+  border: 1px solid rgba(255, 255, 255, 0.25);
   background: var(--panel);
-  color: var(--ink);
-  border-radius: 999px;
-  padding: 8px 14px;
-  font-family: var(--font-body);
+  color: #fff;
+  border-radius: 4px;
+  padding: 6px 10px;
+  font-family: var(--font);
   font-weight: 600;
   font-size: 12px;
   cursor: pointer;
-  backdrop-filter: blur(10px);
 }
 
 .mute-btn:hover {
-  border-color: var(--accent);
-  color: var(--accent);
+  background: rgba(30, 30, 30, 0.88);
 }
 
 .touch-controls {
@@ -167,32 +158,28 @@ canvas#game {
 .touch-btn {
   pointer-events: auto;
   position: absolute;
-  width: 74px;
-  height: 74px;
+  width: 70px;
+  height: 70px;
   border-radius: 50%;
-  border: 2px solid rgba(38, 208, 206, 0.45);
-  background: rgba(8, 22, 32, 0.55);
+  border: 2px solid rgba(0, 0, 0, 0.35);
+  background: rgba(255, 255, 255, 0.72);
   color: var(--ink);
-  font-family: var(--font-display);
-  font-weight: 800;
-  font-size: 13px;
-  letter-spacing: 0.04em;
-  backdrop-filter: blur(8px);
-  bottom: max(28px, env(safe-area-inset-bottom));
+  font-family: var(--font);
+  font-weight: 700;
+  font-size: 12px;
+  bottom: max(24px, env(safe-area-inset-bottom));
 }
 
 .touch-btn.split {
-  right: max(28px, env(safe-area-inset-right));
+  right: max(24px, env(safe-area-inset-right));
 }
 
 .touch-btn.eject {
-  right: max(118px, calc(env(safe-area-inset-right) + 90px));
-  border-color: rgba(255, 122, 89, 0.5);
+  right: max(110px, calc(env(safe-area-inset-right) + 86px));
 }
 
 .touch-btn:active {
-  transform: scale(0.94);
-  background: rgba(38, 208, 206, 0.25);
+  background: rgba(255, 255, 255, 0.92);
 }
 
 .joy-zone {
@@ -203,14 +190,13 @@ canvas#game {
 
 .joy-base {
   position: absolute;
-  width: 120px;
-  height: 120px;
-  margin: -60px 0 0 -60px;
+  width: 110px;
+  height: 110px;
+  margin: -55px 0 0 -55px;
   border-radius: 50%;
-  border: 2px solid rgba(232, 244, 248, 0.18);
-  background: rgba(8, 22, 32, 0.28);
+  border: 2px solid rgba(0, 0, 0, 0.2);
+  background: rgba(255, 255, 255, 0.35);
   opacity: 0;
-  transition: opacity 0.15s ease;
 }
 
 .joy-zone.active .joy-base {
@@ -221,11 +207,11 @@ canvas#game {
   position: absolute;
   left: 50%;
   top: 50%;
-  width: 48px;
-  height: 48px;
+  width: 44px;
+  height: 44px;
   border-radius: 50%;
-  background: radial-gradient(circle at 35% 30%, #7aefe8, var(--accent) 55%, #178a88);
-  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.35);
+  background: #3b82f6;
+  border: 2px solid #1e3a8a;
   transform: translate(-50%, -50%);
 }
 
@@ -236,16 +222,11 @@ canvas#game {
   display: grid;
   place-items: center;
   padding: 24px;
-  background:
-    radial-gradient(ellipse at 30% 20%, rgba(38, 208, 206, 0.18), transparent 45%),
-    radial-gradient(ellipse at 80% 70%, rgba(255, 122, 89, 0.14), transparent 40%),
-    linear-gradient(160deg, #071018 0%, #0e2433 55%, #132a28 100%);
+  background: rgba(244, 244, 242, 0.2);
+  backdrop-filter: blur(10px);
+  -webkit-backdrop-filter: blur(10px);
   opacity: 1;
-  transform: none;
-  transition:
-    opacity 0.45s ease,
-    transform 0.45s cubic-bezier(0.22, 1, 0.36, 1),
-    visibility 0.45s;
+  transition: opacity 0.25s ease, visibility 0.25s;
 }
 
 .screen[hidden] {
@@ -253,197 +234,139 @@ canvas#game {
   opacity: 0;
   visibility: hidden;
   pointer-events: none;
-  transform: scale(1.03);
 }
 
 .screen-card {
-  width: min(440px, 100%);
+  width: min(360px, 100%);
   text-align: center;
+  background: var(--card);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 28px 24px 22px;
 }
 
 .brand {
-  /* Avoid filter + background-clip together — Chrome clips trailing glyphs (looked like "Orbivor"). */
-  display: inline-block;
-  max-width: 100%;
-  font-family: var(--font-display);
+  margin: 0 0 6px;
+  font-family: var(--font);
   font-weight: 800;
-  font-size: clamp(40px, 10.5vw, 74px);
-  line-height: 1.15;
-  margin: 0 0 10px;
-  padding: 0.1em 0.22em;
-  letter-spacing: 0;
-  overflow: visible;
-  white-space: nowrap;
-  background: linear-gradient(120deg, #9ff3ef 8%, var(--accent) 38%, #7ae0b0 68%, var(--accent-gold) 100%);
-  -webkit-background-clip: text;
-  background-clip: text;
-  color: #9ff3ef;
-  -webkit-text-fill-color: transparent;
-  text-shadow: none;
-  animation: brand-breathe 4.5s ease-in-out infinite;
-}
-
-.brand-glow {
-  display: inline-block;
-  filter: drop-shadow(0 10px 28px rgba(38, 208, 206, 0.28));
-}
-
-@keyframes brand-breathe {
-  0%,
-  100% {
-    transform: translateY(0);
-  }
-  50% {
-    transform: translateY(-4px);
-  }
+  font-size: clamp(34px, 9vw, 48px);
+  line-height: 1.1;
+  letter-spacing: -0.02em;
+  color: var(--ink);
 }
 
 .tagline {
-  margin: 0 0 28px;
+  margin: 0 0 20px;
   color: var(--mute);
-  font-size: 16px;
-  line-height: 1.45;
+  font-size: 14px;
+  line-height: 1.4;
 }
 
 .nick-row {
   display: flex;
-  gap: 10px;
-  margin-bottom: 18px;
+  gap: 8px;
+  margin-bottom: 14px;
 }
 
 .nick-row input {
   flex: 1;
-  border-radius: 14px;
-  border: 1px solid var(--panel-border);
-  background: rgba(4, 14, 22, 0.75);
+  border-radius: 6px;
+  border: 1px solid var(--border);
+  background: #fff;
   color: var(--ink);
-  padding: 14px 16px;
-  font-family: var(--font-body);
-  font-size: 16px;
+  padding: 11px 12px;
+  font-family: var(--font);
+  font-size: 15px;
   outline: none;
 }
 
 .nick-row input:focus {
   border-color: var(--accent);
-  box-shadow: 0 0 0 3px rgba(38, 208, 206, 0.18);
 }
 
 .btn {
-  border: none;
-  border-radius: 14px;
-  padding: 14px 22px;
-  font-family: var(--font-display);
-  font-weight: 800;
-  font-size: 16px;
-  letter-spacing: 0.02em;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  padding: 11px 18px;
+  font-family: var(--font);
+  font-weight: 700;
+  font-size: 15px;
   cursor: pointer;
-  transition:
-    transform 0.15s ease,
-    box-shadow 0.15s ease,
-    filter 0.15s ease;
-}
-
-.btn:active {
-  transform: translateY(1px) scale(0.98);
 }
 
 .btn-primary {
-  background: linear-gradient(135deg, var(--accent), #5ee0a0);
-  color: #062028;
-  box-shadow: 0 10px 28px rgba(38, 208, 206, 0.28);
+  background: var(--accent);
+  color: #fff;
 }
 
 .btn-primary:hover {
-  filter: brightness(1.05);
+  background: #245a96;
 }
 
 .btn-ghost {
-  background: transparent;
+  background: #fff;
   color: var(--mute);
-  border: 1px solid rgba(122, 152, 168, 0.35);
+  border-color: var(--border);
 }
 
 .hints {
-  margin-top: 22px;
+  margin: 0;
   color: var(--mute);
-  font-size: 13px;
-  line-height: 1.55;
+  font-size: 12px;
+  line-height: 1.5;
 }
 
 .hints kbd {
   display: inline-block;
-  padding: 1px 6px;
-  border-radius: 6px;
-  border: 1px solid rgba(122, 152, 168, 0.4);
-  background: rgba(255, 255, 255, 0.04);
-  font-family: var(--font-body);
-  font-size: 12px;
+  padding: 0 5px;
+  border-radius: 3px;
+  border: 1px solid #ccc;
+  background: #f7f7f5;
+  font-family: var(--font);
+  font-size: 11px;
 }
 
 .death-title {
-  font-family: var(--font-display);
-  font-size: clamp(36px, 9vw, 56px);
-  margin: 0 0 8px;
-  color: var(--accent-hot);
+  font-family: var(--font);
+  font-size: clamp(28px, 7vw, 40px);
+  margin: 0 0 6px;
+  color: var(--danger);
+  font-weight: 800;
 }
 
 .stats {
   display: grid;
   grid-template-columns: repeat(3, 1fr);
-  gap: 10px;
-  margin: 22px 0 24px;
+  gap: 8px;
+  margin: 18px 0 20px;
 }
 
 .stat {
-  padding: 14px 10px;
-  border-radius: 14px;
-  background: rgba(4, 14, 22, 0.65);
-  border: 1px solid var(--panel-border);
+  padding: 10px 8px;
+  border-radius: 6px;
+  background: #f7f7f5;
+  border: 1px solid var(--border);
 }
 
 .stat .label {
   display: block;
   color: var(--mute);
-  font-size: 11px;
-  letter-spacing: 0.08em;
+  font-size: 10px;
+  letter-spacing: 0.06em;
   text-transform: uppercase;
-  margin-bottom: 6px;
+  margin-bottom: 4px;
 }
 
 .stat .value {
-  font-family: var(--font-display);
   font-weight: 800;
-  font-size: 22px;
+  font-size: 18px;
 }
 
-.orb-deco {
-  width: 120px;
-  height: 120px;
-  margin: 0 auto 18px;
-  border-radius: 50%;
-  background:
-    radial-gradient(circle at 35% 30%, rgba(255, 255, 255, 0.55), transparent 28%),
-    radial-gradient(circle at 50% 55%, #7ae0b0, var(--accent) 55%, #0e5f62);
-  box-shadow:
-    0 0 0 8px rgba(38, 208, 206, 0.12),
-    0 20px 50px rgba(38, 208, 206, 0.25);
-  animation: orb-wobble 2.8s ease-in-out infinite;
-}
-
-@keyframes orb-wobble {
-  0%,
-  100% {
-    border-radius: 50% 48% 52% 49%;
-    transform: scale(1);
-  }
-  33% {
-    border-radius: 48% 52% 47% 53%;
-    transform: scale(1.04, 0.97);
-  }
-  66% {
-    border-radius: 53% 47% 51% 48%;
-    transform: scale(0.97, 1.04);
-  }
+.actions {
+  display: flex;
+  gap: 8px;
+  justify-content: center;
+  flex-wrap: wrap;
 }
 
 @media (pointer: coarse) {
@@ -452,19 +375,8 @@ canvas#game {
   }
 }
 
-@media (max-width: 380px) {
-  .brand {
-    white-space: normal;
-    font-size: clamp(34px, 12vw, 48px);
-  }
-}
-
 @media (prefers-reduced-motion: reduce) {
-  .brand,
-  .orb-deco {
-    animation: none;
-  }
   .screen {
-    transition: opacity 0.2s linear, visibility 0.2s;
+    transition: opacity 0.15s linear, visibility 0.15s;
   }
 }

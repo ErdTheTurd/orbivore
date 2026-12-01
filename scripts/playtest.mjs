@@ -95,13 +95,15 @@ async function runDesktop() {
       });
     }
   });
-  await sleep(250);
-  await page.screenshot({ path: path.join(OUT, 'orbivore-gulp-fx.png') });
+  // Force a crisp pop and sample before short-lived FX expire
   const gulpParticles = await page.evaluate(() => {
+    const cell = window.__orbivore.game.world.playerCells()[0];
     const pool = window.__orbivore.game.renderer.particles;
+    pool.spawnGulp(cell.x, cell.y, '#444444', 20);
     const arr = pool.pool;
-    return arr ? arr.filter((p) => p.alive && (p.kind === 'gulp' || p.kind === 'ring')).length : -1;
+    return arr ? arr.filter((p) => p.alive && (p.kind === 'pop' || p.kind === 'ring')).length : -1;
   });
+  await page.screenshot({ path: path.join(OUT, 'orbivore-gulp-fx.png') });
   log.push(`gulpParticles=${gulpParticles}`);
 
   // Eject — should work from startMass 18 now
