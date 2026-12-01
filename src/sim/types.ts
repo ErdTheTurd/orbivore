@@ -5,11 +5,15 @@ export interface CellState {
   ownerId: number;
   x: number;
   y: number;
+  /** Previous-tick pose for render interpolation */
+  prevX: number;
+  prevY: number;
   vx: number;
   vy: number;
   mass: number;
   /** Visual mass that eases toward mass */
   displayMass: number;
+  prevDisplayMass: number;
   color: number;
   name: string;
   isPlayer: boolean;
@@ -33,6 +37,8 @@ export interface EjectileState {
   id: number;
   x: number;
   y: number;
+  prevX: number;
+  prevY: number;
   vx: number;
   vy: number;
   mass: number;
@@ -89,7 +95,19 @@ export type SimEvent =
       eaterRadius: number;
     }
   | { type: 'split'; ownerId: number; parentId: number; childId: number }
-  | { type: 'merge'; ownerId: number; aId: number; bId: number }
+  | {
+      type: 'merge';
+      ownerId: number;
+      aId: number;
+      bId: number;
+      fromX: number;
+      fromY: number;
+      toX: number;
+      toY: number;
+      fromMass: number;
+      toMass: number;
+      color: number;
+    }
   | { type: 'eject'; ownerId: number; x: number; y: number }
   | { type: 'death'; ownerId: number; x: number; y: number; mass: number }
   | { type: 'spawn'; ownerId: number; x: number; y: number }

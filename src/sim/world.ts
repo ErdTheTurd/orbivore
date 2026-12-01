@@ -141,10 +141,13 @@ export class World {
       ownerId: owner.id,
       x,
       y,
+      prevX: x,
+      prevY: y,
       vx: 0,
       vy: 0,
       mass,
       displayMass: mass * 0.55,
+      prevDisplayMass: mass * 0.55,
       color: owner.color,
       name: owner.name,
       isPlayer: owner.isPlayer,
@@ -264,13 +267,25 @@ export class World {
     this.events = [];
     this.tick++;
 
+    // Snapshot prior pose for render interpolation (alpha between ticks)
+    for (const c of this.cells) {
+      c.prevX = c.x;
+      c.prevY = c.y;
+      c.prevDisplayMass = c.displayMass;
+    }
+    for (const e of this.ejectiles) {
+      e.prevX = e.x;
+      e.prevY = e.y;
+    }
+
     // Age / timers
+    const massEase = 1 - Math.exp(-PHYSICS.displayMassRate * TICK_DT);
     for (const c of this.cells) {
       c.age += TICK_DT;
       c.mergeTimer = Math.max(0, c.mergeTimer - TICK_DT);
       c.boost = Math.max(0, c.boost * PHYSICS.splitDecay);
-      // Crisp size ease (readable pop without sparkle gimmicks)
-      c.displayMass += (c.mass - c.displayMass) * 0.14;
+      // Creamy size ease toward true mass
+      c.displayMass += (c.mass - c.displayMass) * massEase;
     }
 
     for (const o of this.owners) {
@@ -327,10 +342,12 @@ export class World {
     const ny = mag > 1e-4 ? dirY / mag : 0;
     for (const c of cells) {
       const spd = speedForMass(c.mass) * speedScale;
-      const targetVx = nx * spd;
-      const targetVy = ny * spd;
-      c.vx += (targetVx - c.vx) * Math.min(1, PHYSICS.friction * TICK_DT);
-      c.vy += (targetVy - c.vy) * Math.min(1, PHYSICS.friction * TICK_DT);
+      // Bigger cells accelerate more slowly → heavier glide without snapping
+      const rate =
+        PHYSICS.steerRate / Math.pow(Math.max(c.mass / PLAYER.startMass, 1), PHYSICS.steerMassExponent);
+      const k = 1 - Math.exp(-rate * TICK_DT);
+      c.vx += (nx * spd - c.vx) * k;
+      c.vy += (ny * spd - c.vy) * k;
     }
   }
 
@@ -476,15 +493,20 @@ export class World {
         const baseAng = this.rng.range(0, Math.PI * 2);
         for (let i = 0; i < pieces; i++) {
           const ang = baseAng + (i / pieces) * Math.PI * 2;
+          const cx = cell.x + Math.cos(ang) * cr * 0.25;
+          const cy = cell.y + Math.sin(ang) * cr * 0.25;
           const child: CellState = {
             id: this.allocId(),
             ownerId: cell.ownerId,
-            x: cell.x + Math.cos(ang) * cr * 0.25,
-            y: cell.y + Math.sin(ang) * cr * 0.25,
+            x: cx,
+            y: cy,
+            prevX: cell.x,
+            prevY: cell.y,
             vx: Math.cos(ang) * PLAYER.splitSpeed * 0.85,
             vy: Math.sin(ang) * PLAYER.splitSpeed * 0.85,
             mass: pieceMass,
             displayMass: pieceMass * 0.75,
+            prevDisplayMass: pieceMass * 0.55,
             color: cell.color,
             name: cell.name,
             isPlayer: cell.isPlayer,
@@ -563,6 +585,33 @@ export class World {
   }
 
   private handleMerges(): void {
+    // Glide same-owner pieces together once merge timers expire
+    for (let i = 0; i < this.cells.length; i++) {
+      for (let j = i + 1; j < this.cells.length; j++) {
+        const a = this.cells[i]!;
+        const b = this.cells[j]!;
+        if (a.ownerId !== b.ownerId) continue;
+        if (a.mergeTimer > 0 || b.mergeTimer > 0) continue;
+        const ra = massToRadius(a.mass);
+        const rb = massToRadius(b.mass);
+        const dx = b.x - a.x;
+        const dy = b.y - a.y;
+        const d = Math.hypot(dx, dy) || 0.001;
+        const pullR = (ra + rb) * 1.15;
+        if (d < pullR && d > (ra + rb) * 0.5) {
+          const ux = dx / d;
+          const uy = dy / d;
+          const pull = PHYSICS.mergeAttract * TICK_DT * (1 - d / pullR);
+          const wa = b.mass / (a.mass + b.mass);
+          const wb = a.mass / (a.mass + b.mass);
+          a.vx += ux * pull * 90 * wa;
+          a.vy += uy * pull * 90 * wa;
+          b.vx -= ux * pull * 90 * wb;
+          b.vy -= uy * pull * 90 * wb;
+        }
+      }
+    }
+
     let merged = true;
     while (merged) {
       merged = false;
@@ -576,16 +625,30 @@ export class World {
           const rb = massToRadius(b.mass);
           const d = Math.hypot(a.x - b.x, a.y - b.y);
           if (d < (ra + rb) * 0.55) {
-            // Merge into heavier
+            // Merge into heavier — keep displayMass continuous so size eases
             const keep = a.mass >= b.mass ? a : b;
             const drop = keep === a ? b : a;
             const total = keep.mass + drop.mass;
-            keep.x = (keep.x * keep.mass + drop.x * drop.mass) / total;
-            keep.y = (keep.y * keep.mass + drop.y * drop.mass) / total;
+            const mx = (keep.x * keep.mass + drop.x * drop.mass) / total;
+            const my = (keep.y * keep.mass + drop.y * drop.mass) / total;
+            this.events.push({
+              type: 'merge',
+              ownerId: keep.ownerId,
+              aId: keep.id,
+              bId: drop.id,
+              fromX: drop.x,
+              fromY: drop.y,
+              toX: mx,
+              toY: my,
+              fromMass: drop.displayMass,
+              toMass: keep.displayMass + drop.displayMass,
+              color: drop.color,
+            });
+            keep.x = mx;
+            keep.y = my;
             keep.vx = (keep.vx * keep.mass + drop.vx * drop.mass) / total;
             keep.vy = (keep.vy * keep.mass + drop.vy * drop.mass) / total;
             keep.mass = total;
-            this.events.push({ type: 'merge', ownerId: keep.ownerId, aId: keep.id, bId: drop.id });
             this.cells.splice(this.cells.indexOf(drop), 1);
             merged = true;
             break outer;
@@ -689,15 +752,20 @@ export class World {
       parent.mass = half;
       parent.mergeTimer = PLAYER.mergeCooldown;
       const sep = massToRadius(half) * 0.55;
+      const cx = parent.x + nx * sep;
+      const cy = parent.y + ny * sep;
       const child: CellState = {
         id: this.allocId(),
         ownerId: parent.ownerId,
-        x: parent.x + nx * sep,
-        y: parent.y + ny * sep,
+        x: cx,
+        y: cy,
+        prevX: parent.x,
+        prevY: parent.y,
         vx: parent.vx + nx * PLAYER.splitSpeed,
         vy: parent.vy + ny * PLAYER.splitSpeed,
         mass: half,
         displayMass: half * 0.7,
+        prevDisplayMass: half * 0.55,
         color: parent.color,
         name: parent.name,
         isPlayer: parent.isPlayer,
@@ -726,10 +794,14 @@ export class World {
       const { nx, ny } = this.aimDir(dirX, dirY, c.vx, c.vy);
       c.mass -= PLAYER.ejectMass;
       const r = massToRadius(c.mass);
+      const ex = c.x + nx * (r + 14);
+      const ey = c.y + ny * (r + 14);
       const e: EjectileState = {
         id: this.allocId(),
-        x: c.x + nx * (r + 14),
-        y: c.y + ny * (r + 14),
+        x: ex,
+        y: ey,
+        prevX: c.x,
+        prevY: c.y,
         vx: c.vx + nx * PLAYER.ejectSpeed,
         vy: c.vy + ny * PLAYER.ejectSpeed,
         mass: PLAYER.ejectMass * 0.9,

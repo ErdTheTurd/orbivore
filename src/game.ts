@@ -30,6 +30,7 @@ export class Game {
   private onToast: ((msg: string) => void) | null = null;
   private peakMass = 0;
   private deathStats: DeathStats | null = null;
+  private reducedMotion = false;
 
   constructor(canvas: HTMLCanvasElement) {
     this.renderer = new Renderer(canvas);
@@ -51,6 +52,7 @@ export class Game {
   }
 
   setReducedMotion(v: boolean): void {
+    this.reducedMotion = v;
     this.renderer.setReducedMotion(v);
   }
 
@@ -104,11 +106,12 @@ export class Game {
     this.controls.attach();
     const frame = (ts: number) => {
       this.raf = requestAnimationFrame(frame);
-      let dt = (ts - this.lastTs) / 1000;
+      // Always derive dt from the rAF timestamp — never from frame count
+      const rawDt = (ts - this.lastTs) / 1000;
       this.lastTs = ts;
-      // Clamp spiral-of-death
-      if (dt > 0.05) dt = 0.05;
-      this.tick(dt);
+      this.renderer.recordFrame(rawDt);
+      // Clamp spiral-of-death for simulation only
+      this.tick(Math.min(rawDt, 0.05));
     };
     this.raf = requestAnimationFrame(frame);
   }
@@ -161,6 +164,9 @@ export class Game {
           break;
         }
       }
+      // Interpolation alpha between the last completed tick and the next
+      const alpha = this.reducedMotion ? 1 : Math.min(1, Math.max(0, this.accum / TICK_DT));
+      this.renderer.setAlpha(alpha);
       this.renderer.update(this.world, dt);
       this.renderer.draw(this.world);
       this.onHud?.();
@@ -173,10 +179,13 @@ export class Game {
         this.accum -= TICK_DT;
         steps++;
       }
+      const alpha = this.reducedMotion ? 1 : Math.min(1, Math.max(0, this.accum / TICK_DT));
+      this.renderer.setAlpha(alpha);
       this.renderer.camera.follow(2600, 2600, 90, this.renderer.width, this.renderer.height);
       this.renderer.update(this.world, dt);
       this.renderer.draw(this.world);
     } else if (this.world) {
+      this.renderer.setAlpha(1);
       this.renderer.update(this.world, dt);
       this.renderer.draw(this.world);
       this.onHud?.();
@@ -190,6 +199,7 @@ export class Game {
         this.renderer.width,
         this.renderer.height,
         0.5,
+        this.renderer.dpr,
       );
     }
   }
@@ -218,6 +228,15 @@ export class Game {
         case 'merge':
           this.sfx.merge();
           this.renderer.jelly.impulse(e.aId, 0.25);
+          this.renderer.spawnMergeGhost(
+            e.fromX,
+            e.fromY,
+            e.toX,
+            e.toY,
+            e.fromMass,
+            e.toMass,
+            e.color,
+          );
           break;
         case 'virusPop':
           this.sfx.split();
