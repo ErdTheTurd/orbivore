@@ -63,7 +63,8 @@ export function randomBotName(rng: Rng): string {
 
 export function randomPersonality(rng: Rng): BotPersonality {
   const r = rng.next();
-  if (r < 0.34) return 'timid';
-  if (r < 0.67) return 'hunter';
+  // Bias toward hunters/opportunists so solo play stays threatening
+  if (r < 0.22) return 'timid';
+  if (r < 0.58) return 'hunter';
   return 'opportunist';
 }

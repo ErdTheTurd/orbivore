@@ -58,7 +58,7 @@ function mount(): void {
     <section class="screen" id="menuScreen">
       <div class="screen-card">
         <div class="orb-deco" aria-hidden="true"></div>
-        <h1 class="brand">Orbivore</h1>
+        <div class="brand-glow"><h1 class="brand" aria-label="Orbivore">Orbivore</h1></div>
         <p class="tagline">Squish. Swallow. Survive the bloom.</p>
         <div class="nick-row">
           <input id="nickInput" maxlength="16" placeholder="Nickname" autocomplete="off" spellcheck="false" />

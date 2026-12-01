@@ -83,7 +83,11 @@ export class World {
       });
     }
 
-    for (let i = 0; i < PHYSICS.botCount; i++) {
+    // Seed a tougher field: apex hunters + mid threats + grazers
+    this.spawnBot('hunter', this.rng.range(140, 210));
+    this.spawnBot('hunter', this.rng.range(120, 180));
+    this.spawnBot('opportunist', this.rng.range(100, 160));
+    for (let i = 3; i < PHYSICS.botCount; i++) {
       this.spawnBot();
     }
   }
@@ -155,18 +159,31 @@ export class World {
     this.food.push(f);
   }
 
-  private spawnBot(): void {
-    const personality = randomPersonality(this.rng);
+  private spawnBot(forcePersonality?: BotPersonality, massOverride?: number): void {
+    const personality = forcePersonality ?? randomPersonality(this.rng);
     const name = randomBotName(this.rng);
     const owner = this.createOwner(name, false, personality);
-    const mass = this.rng.range(14, 55);
-    const margin = 200;
-    this.spawnOwnerCell(
-      owner,
-      this.rng.range(margin, this.width - margin),
-      this.rng.range(margin, this.height - margin),
-      mass,
-    );
+    let mass = massOverride;
+    if (mass == null) {
+      // Mix of small grazers, mid threats, and a few apex orbs
+      const roll = this.rng.next();
+      if (roll < 0.55) mass = this.rng.range(16, 40);
+      else if (roll < 0.85) mass = this.rng.range(45, 95);
+      else mass = this.rng.range(110, 220);
+    }
+    const margin = 220;
+    // Keep apex away from the player's starter bloom
+    const pc = this.playerCentroid();
+    let x = this.rng.range(margin, this.width - margin);
+    let y = this.rng.range(margin, this.height - margin);
+    if (pc && mass > 90) {
+      for (let tries = 0; tries < 8; tries++) {
+        x = this.rng.range(margin, this.width - margin);
+        y = this.rng.range(margin, this.height - margin);
+        if (dist2(x, y, pc.x, pc.y) > 1100 * 1100) break;
+      }
+    }
+    this.spawnOwnerCell(owner, x, y, mass);
   }
 
   playerOwner(): OwnerState | undefined {
@@ -226,7 +243,8 @@ export class World {
       c.mergeTimer = Math.max(0, c.mergeTimer - TICK_DT);
       c.boost = Math.max(0, c.boost * PHYSICS.splitDecay);
       // Display mass ease
-      c.displayMass += (c.mass - c.displayMass) * 0.18;
+      // Slow ease so gulps read as a juicy size pop, not an instant jump
+      c.displayMass += (c.mass - c.displayMass) * 0.07;
     }
 
     for (const o of this.owners) {
@@ -337,7 +355,18 @@ export class World {
         if (dist2(c.x, c.y, f.x, f.y) <= (r - fr * 0.2) * (r - fr * 0.2)) {
           f.alive = false;
           c.mass += f.mass;
-          this.events.push({ type: 'eatFood', eaterId: c.id, massGained: f.mass, x: f.x, y: f.y });
+          // Undershoot display mass briefly so the ease-up reads as a gulp
+          c.displayMass = Math.min(c.displayMass, c.mass * 0.92);
+          this.events.push({
+            type: 'eatFood',
+            eaterId: c.id,
+            massGained: f.mass,
+            x: f.x,
+            y: f.y,
+            eaterX: c.x,
+            eaterY: c.y,
+            eaterRadius: massToRadius(c.displayMass),
+          });
         }
       }
     }
@@ -379,7 +408,17 @@ export class World {
         if (dist2(c.x, c.y, e.x, e.y) <= (r - er * 0.15) * (r - er * 0.15)) {
           e.alive = false;
           c.mass += e.mass;
-          this.events.push({ type: 'eatFood', eaterId: c.id, massGained: e.mass, x: e.x, y: e.y });
+          c.displayMass = Math.min(c.displayMass, c.mass * 0.92);
+          this.events.push({
+            type: 'eatFood',
+            eaterId: c.id,
+            massGained: e.mass,
+            x: e.x,
+            y: e.y,
+            eaterX: c.x,
+            eaterY: c.y,
+            eaterRadius: massToRadius(c.displayMass),
+          });
         }
       }
     }
@@ -490,11 +529,18 @@ export class World {
         dead.kills = 0;
         dead.timeAlive = 0;
         const margin = 250;
+        const roll = this.rng.next();
+        const mass =
+          roll < 0.5
+            ? this.rng.range(18, 45)
+            : roll < 0.82
+              ? this.rng.range(50, 110)
+              : this.rng.range(120, 200);
         this.spawnOwnerCell(
           dead,
           this.rng.range(margin, this.width - margin),
           this.rng.range(margin, this.height - margin),
-          this.rng.range(14, 40),
+          mass,
         );
       } else {
         this.spawnBot();
@@ -542,20 +588,32 @@ export class World {
 
   private ejectOwner(ownerId: number, dirX: number, dirY: number): void {
     const cells = this.cells.filter((c) => c.ownerId === ownerId && c.mass >= PLAYER.ejectMinMass);
-    const mag = Math.hypot(dirX, dirY) || 1;
-    const nx = dirX / mag;
-    const ny = dirY / mag;
     for (const c of cells) {
       if (c.mass - PLAYER.ejectMass < PLAYER.minMass) continue;
+      let nx = dirX;
+      let ny = dirY;
+      let mag = Math.hypot(nx, ny);
+      if (mag < 1e-4) {
+        nx = c.vx;
+        ny = c.vy;
+        mag = Math.hypot(nx, ny);
+      }
+      if (mag < 1e-4) {
+        nx = 1;
+        ny = 0;
+        mag = 1;
+      }
+      nx /= mag;
+      ny /= mag;
       c.mass -= PLAYER.ejectMass;
       const r = massToRadius(c.mass);
       const e: EjectileState = {
         id: this.allocId(),
-        x: c.x + nx * (r + 6),
-        y: c.y + ny * (r + 6),
+        x: c.x + nx * (r + 10),
+        y: c.y + ny * (r + 10),
         vx: c.vx + nx * PLAYER.ejectSpeed,
         vy: c.vy + ny * PLAYER.ejectSpeed,
-        mass: PLAYER.ejectMass * 0.85,
+        mass: PLAYER.ejectMass * 0.9,
         color: c.color,
         age: 0,
         alive: true,
@@ -579,18 +637,30 @@ export class World {
     cx /= mass;
     cy /= mass;
 
-    // Sense nearby threats / prey / food
+    const board = this.leaderboard(1);
+    const leader = board[0];
+    const playerMass = this.playerCentroid()?.mass ?? 0;
+    const playerIsLeader = !!leader?.isPlayer;
+    // Difficulty scales when a human sits on top of the board
+    const huntLeaderBoost = playerIsLeader ? 1.55 : playerMass > mass * 0.85 ? 1.2 : 1;
+
     let threatX = 0;
     let threatY = 0;
     let threatW = 0;
     let preyX = 0;
     let preyY = 0;
     let preyW = 0;
+    let bestPreyDist = Infinity;
+    let bestPreyMass = 0;
     let foodX = 0;
     let foodY = 0;
     let foodW = 0;
+    let leaderX = 0;
+    let leaderY = 0;
+    let leaderW = 0;
 
-    const sense = 900 + Math.sqrt(mass) * 40;
+    const sense =
+      (personality === 'hunter' ? 1200 : 950) + Math.sqrt(mass) * 55 * huntLeaderBoost;
 
     for (const other of this.cells) {
       if (other.ownerId === ownerId) continue;
@@ -603,31 +673,41 @@ export class World {
         threatY += (cy - other.y) * w;
         threatW += w;
       } else if (mass > other.mass * PHYSICS.eatRatio) {
-        const w = (mass / Math.max(other.mass, 1)) / d;
+        let w = (mass / Math.max(other.mass, 1)) / d;
+        if (other.isPlayer) w *= 1.8 * huntLeaderBoost;
         preyX += (other.x - cx) * w;
         preyY += (other.y - cy) * w;
         preyW += w;
+        if (d < bestPreyDist) {
+          bestPreyDist = d;
+          bestPreyMass = other.mass;
+        }
+      }
+      if (other.isPlayer && playerIsLeader) {
+        const w = (2.4 * huntLeaderBoost) / d;
+        leaderX += (other.x - cx) * w;
+        leaderY += (other.y - cy) * w;
+        leaderW += w;
       }
     }
 
     for (const f of this.food) {
       if (!f.alive) continue;
       const d2 = dist2(cx, cy, f.x, f.y);
-      if (d2 > (sense * 0.7) * (sense * 0.7)) continue;
+      if (d2 > (sense * 0.85) * (sense * 0.85)) continue;
       const d = Math.sqrt(d2) || 1;
-      const w = 1 / d;
+      const w = 1.35 / d;
       foodX += (f.x - cx) * w;
       foodY += (f.y - cy) * w;
       foodW += w;
     }
 
-    // Also consider ejectiles as food
     for (const e of this.ejectiles) {
       if (!e.alive) continue;
       const d2 = dist2(cx, cy, e.x, e.y);
       if (d2 > sense * sense) continue;
       const d = Math.sqrt(d2) || 1;
-      const w = 1.4 / d;
+      const w = 1.8 / d;
       foodX += (e.x - cx) * w;
       foodY += (e.y - cy) * w;
       foodW += w;
@@ -640,6 +720,11 @@ export class World {
 
     const flee = threatW > 0;
     const hunt = preyW > 0;
+    const canSplitAttack =
+      mass > bestPreyMass * PHYSICS.eatRatio * 1.35 &&
+      mass >= PLAYER.splitMinMass &&
+      group.length < PLAYER.maxCells &&
+      bestPreyDist < massToRadius(mass) * 6.5;
 
     if (personality === 'timid') {
       if (flee) {
@@ -648,21 +733,28 @@ export class World {
       } else if (foodW > 0) {
         dirX = foodX;
         dirY = foodY;
-      } else if (hunt && preyW > foodW * 2) {
-        dirX = preyX * 0.4;
-        dirY = preyY * 0.4;
+      } else if (hunt && preyW > foodW) {
+        dirX = preyX * 0.55;
+        dirY = preyY * 0.55;
       } else {
         dirX = this.rng.range(-1, 1);
         dirY = this.rng.range(-1, 1);
       }
     } else if (personality === 'hunter') {
-      if (flee && threatW > preyW * 1.2) {
+      if (flee && threatW > preyW * 1.35) {
         dirX = threatX;
         dirY = threatY;
+      } else if (leaderW > 0) {
+        // Player is #1 — stalk them. (Bot mass is always <= leader mass, so
+        // never require mass > playerMass * eatRatio here.)
+        dirX = leaderX + preyX * 0.45;
+        dirY = leaderY + preyY * 0.45;
+        if (canSplitAttack && this.rng.chance(0.045 * huntLeaderBoost)) split = true;
       } else if (hunt) {
         dirX = preyX;
         dirY = preyY;
-        if (mass > 70 && preyW > 0.002 && this.rng.chance(0.012)) split = true;
+        if (canSplitAttack && this.rng.chance(0.038)) split = true;
+        else if (mass > 55 && bestPreyDist < 420 && this.rng.chance(0.02)) split = true;
       } else if (foodW > 0) {
         dirX = foodX;
         dirY = foodY;
@@ -671,26 +763,24 @@ export class World {
         dirY = this.rng.range(-1, 1);
       }
     } else {
-      // opportunist
-      if (flee && threatW > 0.004) {
+      // opportunist — feeds hard, then pounces; joins leader hunts when big
+      if (flee && threatW > 0.0035) {
         dirX = threatX;
         dirY = threatY;
-      } else if (hunt && preyW > foodW * 0.8) {
-        dirX = preyX;
-        dirY = preyY;
-        if (mass > 90 && this.rng.chance(0.008)) split = true;
+      } else if (hunt && (preyW > foodW * 0.55 || (leaderW > 0 && mass > 70))) {
+        dirX = preyX + leaderX * 0.5;
+        dirY = preyY + leaderY * 0.5;
+        if (canSplitAttack && this.rng.chance(0.028 * huntLeaderBoost)) split = true;
       } else if (foodW > 0) {
         dirX = foodX;
         dirY = foodY;
       } else {
-        // wander toward map center-ish with noise
         dirX = (this.width * 0.5 - cx) * 0.001 + this.rng.range(-1, 1);
         dirY = (this.height * 0.5 - cy) * 0.001 + this.rng.range(-1, 1);
       }
-      if (!flee && mass > 50 && this.rng.chance(0.004)) eject = true;
+      if (!flee && mass > 45 && this.rng.chance(0.01)) eject = true;
     }
 
-    // Avoid walls
     const wall = 280;
     if (cx < wall) dirX += (wall - cx) * 0.02;
     if (cy < wall) dirY += (wall - cy) * 0.02;
