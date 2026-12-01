@@ -1,0 +1,77 @@
+export type BotPersonality = 'timid' | 'hunter' | 'opportunist';
+
+export interface CellState {
+  id: number;
+  ownerId: number;
+  x: number;
+  y: number;
+  vx: number;
+  vy: number;
+  mass: number;
+  /** Visual mass that eases toward mass */
+  displayMass: number;
+  color: number;
+  name: string;
+  isPlayer: boolean;
+  personality: BotPersonality | null;
+  mergeTimer: number;
+  age: number;
+  /** Impulse leftover from split/eject boost */
+  boost: number;
+}
+
+export interface FoodState {
+  id: number;
+  x: number;
+  y: number;
+  mass: number;
+  hue: number;
+  alive: boolean;
+}
+
+export interface EjectileState {
+  id: number;
+  x: number;
+  y: number;
+  vx: number;
+  vy: number;
+  mass: number;
+  color: number;
+  age: number;
+  alive: boolean;
+}
+
+export interface OwnerState {
+  id: number;
+  name: string;
+  color: number;
+  isPlayer: boolean;
+  personality: BotPersonality | null;
+  alive: boolean;
+  score: number;
+  kills: number;
+  timeAlive: number;
+}
+
+export interface WorldSnapshot {
+  tick: number;
+  seed: number;
+  rngState: number;
+  nextId: number;
+  cells: CellState[];
+  food: FoodState[];
+  ejectiles: EjectileState[];
+  owners: OwnerState[];
+  foodDebt: number;
+  width: number;
+  height: number;
+}
+
+export type SimEvent =
+  | { type: 'eat'; eaterId: number; preyId: number; massGained: number; x: number; y: number }
+  | { type: 'eatFood'; eaterId: number; massGained: number; x: number; y: number }
+  | { type: 'split'; ownerId: number; parentId: number; childId: number }
+  | { type: 'merge'; ownerId: number; aId: number; bId: number }
+  | { type: 'eject'; ownerId: number; x: number; y: number }
+  | { type: 'death'; ownerId: number; x: number; y: number; mass: number }
+  | { type: 'spawn'; ownerId: number; x: number; y: number };

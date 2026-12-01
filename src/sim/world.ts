@@ -1,0 +1,743 @@
+import { FOOD, PHYSICS, PLAYER, TICK_DT, WORLD } from '../config';
+import { clamp, dist2, len } from '../math';
+import { randomBotName, randomPersonality } from './names';
+import { Rng } from './rng';
+import type {
+  BotPersonality,
+  CellState,
+  EjectileState,
+  FoodState,
+  OwnerState,
+  SimEvent,
+  WorldSnapshot,
+} from './types';
+
+export interface InputIntent {
+  /** Desired move direction (normalized-ish). */
+  dirX: number;
+  dirY: number;
+  split: boolean;
+  eject: boolean;
+}
+
+function massToRadius(mass: number): number {
+  return PHYSICS.radiusScale * Math.sqrt(Math.max(mass, 0.01));
+}
+
+function speedForMass(mass: number): number {
+  return PHYSICS.baseSpeed / Math.pow(Math.max(mass, 1), PHYSICS.speedMassExponent);
+}
+
+export class World {
+  tick = 0;
+  seed: number;
+  rng: Rng;
+  nextId = 1;
+  width: number = WORLD.width;
+  height: number = WORLD.height;
+  cells: CellState[] = [];
+  food: FoodState[] = [];
+  ejectiles: EjectileState[] = [];
+  owners: OwnerState[] = [];
+  foodDebt = 0;
+  events: SimEvent[] = [];
+
+  private playerOwnerId = 0;
+
+  constructor(seed = (Date.now() ^ (Math.random() * 1e9)) >>> 0) {
+    this.seed = seed >>> 0 || 1;
+    this.rng = new Rng(this.seed);
+  }
+
+  static createFresh(playerName: string, seed?: number): World {
+    const w = new World(seed);
+    w.bootstrap(playerName);
+    return w;
+  }
+
+  private allocId(): number {
+    return this.nextId++;
+  }
+
+  private bootstrap(playerName: string): void {
+    for (let i = 0; i < FOOD.count; i++) {
+      this.spawnFood(true);
+    }
+
+    const player = this.createOwner(playerName.trim() || 'You', true, null);
+    this.playerOwnerId = player.id;
+    const px = this.rng.range(800, this.width - 800);
+    const py = this.rng.range(800, this.height - 800);
+    this.spawnOwnerCell(player, px, py, PLAYER.startMass);
+    // Generous starter bloom so the first seconds feel juicy
+    for (let i = 0; i < 70; i++) {
+      const a = this.rng.range(0, Math.PI * 2);
+      const d = this.rng.range(40, 320);
+      this.food.push({
+        id: this.allocId(),
+        x: clamp(px + Math.cos(a) * d, 60, this.width - 60),
+        y: clamp(py + Math.sin(a) * d, 60, this.height - 60),
+        mass: FOOD.mass * this.rng.range(0.9, 1.3),
+        hue: this.rng.range(150, 210),
+        alive: true,
+      });
+    }
+
+    for (let i = 0; i < PHYSICS.botCount; i++) {
+      this.spawnBot();
+    }
+  }
+
+  private createOwner(name: string, isPlayer: boolean, personality: BotPersonality | null): OwnerState {
+    const owner: OwnerState = {
+      id: this.allocId(),
+      name,
+      color: this.rng.int(0, 9),
+      isPlayer,
+      personality,
+      alive: true,
+      score: 0,
+      kills: 0,
+      timeAlive: 0,
+    };
+    this.owners.push(owner);
+    return owner;
+  }
+
+  private spawnOwnerCell(owner: OwnerState, x: number, y: number, mass: number): CellState {
+    const cell: CellState = {
+      id: this.allocId(),
+      ownerId: owner.id,
+      x,
+      y,
+      vx: 0,
+      vy: 0,
+      mass,
+      displayMass: mass * 0.55,
+      color: owner.color,
+      name: owner.name,
+      isPlayer: owner.isPlayer,
+      personality: owner.personality,
+      mergeTimer: 0,
+      age: 0,
+      boost: 0,
+    };
+    this.cells.push(cell);
+    this.events.push({ type: 'spawn', ownerId: owner.id, x, y });
+    return cell;
+  }
+
+  private spawnFood(anywhere = false): void {
+    const margin = 60;
+    const f: FoodState = {
+      id: this.allocId(),
+      x: this.rng.range(margin, this.width - margin),
+      y: this.rng.range(margin, this.height - margin),
+      mass: FOOD.mass * this.rng.range(0.85, 1.2),
+      hue: this.rng.range(0, 360),
+      alive: true,
+    };
+    if (!anywhere) {
+      // Prefer empty-looking spots away from player centroid
+      const pc = this.playerCentroid();
+      if (pc) {
+        for (let tries = 0; tries < 6; tries++) {
+          const x = this.rng.range(margin, this.width - margin);
+          const y = this.rng.range(margin, this.height - margin);
+          if (dist2(x, y, pc.x, pc.y) > 700 * 700) {
+            f.x = x;
+            f.y = y;
+            break;
+          }
+        }
+      }
+    }
+    this.food.push(f);
+  }
+
+  private spawnBot(): void {
+    const personality = randomPersonality(this.rng);
+    const name = randomBotName(this.rng);
+    const owner = this.createOwner(name, false, personality);
+    const mass = this.rng.range(14, 55);
+    const margin = 200;
+    this.spawnOwnerCell(
+      owner,
+      this.rng.range(margin, this.width - margin),
+      this.rng.range(margin, this.height - margin),
+      mass,
+    );
+  }
+
+  playerOwner(): OwnerState | undefined {
+    return this.owners.find((o) => o.id === this.playerOwnerId);
+  }
+
+  playerCells(): CellState[] {
+    return this.cells.filter((c) => c.ownerId === this.playerOwnerId);
+  }
+
+  playerCentroid(): { x: number; y: number; mass: number } | null {
+    const pcs = this.playerCells();
+    if (!pcs.length) return null;
+    let mx = 0;
+    let my = 0;
+    let m = 0;
+    for (const c of pcs) {
+      mx += c.x * c.mass;
+      my += c.y * c.mass;
+      m += c.mass;
+    }
+    return { x: mx / m, y: my / m, mass: m };
+  }
+
+  isPlayerAlive(): boolean {
+    return this.playerCells().length > 0;
+  }
+
+  respawnPlayer(): void {
+    const owner = this.playerOwner();
+    if (!owner) return;
+    owner.alive = true;
+    owner.score = 0;
+    owner.kills = 0;
+    owner.timeAlive = 0;
+    // Clear leftover player cells just in case
+    this.cells = this.cells.filter((c) => c.ownerId !== owner.id);
+    const pc = this.playerCentroid();
+    void pc;
+    const margin = 500;
+    this.spawnOwnerCell(
+      owner,
+      this.rng.range(margin, this.width - margin),
+      this.rng.range(margin, this.height - margin),
+      PLAYER.startMass,
+    );
+  }
+
+  /** Advance one fixed tick. Player intent applies to all player cells. */
+  step(intent: InputIntent): SimEvent[] {
+    this.events = [];
+    this.tick++;
+
+    // Age / timers
+    for (const c of this.cells) {
+      c.age += TICK_DT;
+      c.mergeTimer = Math.max(0, c.mergeTimer - TICK_DT);
+      c.boost = Math.max(0, c.boost * PHYSICS.splitDecay);
+      // Display mass ease
+      c.displayMass += (c.mass - c.displayMass) * 0.18;
+    }
+
+    for (const o of this.owners) {
+      if (o.alive && this.cells.some((c) => c.ownerId === o.id)) {
+        o.timeAlive += TICK_DT;
+        let mass = 0;
+        for (const c of this.cells) if (c.ownerId === o.id) mass += c.mass;
+        o.score = Math.max(o.score, mass);
+      }
+    }
+
+    this.applyMovement(intent);
+    this.integrate();
+    this.handleFood();
+    this.handleEjectiles();
+    this.handleEating();
+    this.handleMerges();
+    this.respawnFood();
+    this.maintainBots();
+
+    return this.events;
+  }
+
+  private applyMovement(intent: InputIntent): void {
+    // Player
+    const pCells = this.playerCells();
+    if (pCells.length) {
+      if (intent.split) this.splitOwner(this.playerOwnerId, intent.dirX, intent.dirY);
+      if (intent.eject) this.ejectOwner(this.playerOwnerId, intent.dirX, intent.dirY);
+      this.steerCells(pCells, intent.dirX, intent.dirY);
+    }
+
+    // Bots
+    const ownersDone = new Set<number>();
+    for (const c of this.cells) {
+      if (c.isPlayer) continue;
+      if (ownersDone.has(c.ownerId)) continue;
+      ownersDone.add(c.ownerId);
+      const group = this.cells.filter((x) => x.ownerId === c.ownerId);
+      const ai = this.botIntent(c.ownerId, group);
+      if (ai.split) this.splitOwner(c.ownerId, ai.dirX, ai.dirY);
+      if (ai.eject) this.ejectOwner(c.ownerId, ai.dirX, ai.dirY);
+      this.steerCells(group, ai.dirX, ai.dirY);
+    }
+  }
+
+  private steerCells(cells: CellState[], dirX: number, dirY: number): void {
+    const mag = Math.hypot(dirX, dirY);
+    // Preserve analog magnitude (joystick 0–1); mouse world deltas clamp to full speed.
+    // Dead zone kills 1px finger jitter.
+    const speedScale = mag < 0.12 ? 0 : Math.min(1, mag);
+    const nx = mag > 1e-4 ? dirX / mag : 0;
+    const ny = mag > 1e-4 ? dirY / mag : 0;
+    for (const c of cells) {
+      const spd = speedForMass(c.mass) * speedScale;
+      const targetVx = nx * spd;
+      const targetVy = ny * spd;
+      c.vx += (targetVx - c.vx) * Math.min(1, PHYSICS.friction * TICK_DT);
+      c.vy += (targetVy - c.vy) * Math.min(1, PHYSICS.friction * TICK_DT);
+    }
+  }
+
+  private integrate(): void {
+    for (const c of this.cells) {
+      c.x += c.vx * TICK_DT;
+      c.y += c.vy * TICK_DT;
+      const r = massToRadius(c.mass);
+      c.x = clamp(c.x, r + WORLD.borderPadding, this.width - r - WORLD.borderPadding);
+      c.y = clamp(c.y, r + WORLD.borderPadding, this.height - r - WORLD.borderPadding);
+    }
+
+    // Soft same-owner separation to reduce stacking
+    for (let i = 0; i < this.cells.length; i++) {
+      for (let j = i + 1; j < this.cells.length; j++) {
+        const a = this.cells[i]!;
+        const b = this.cells[j]!;
+        if (a.ownerId !== b.ownerId) continue;
+        if (a.mergeTimer <= 0 && b.mergeTimer <= 0) continue;
+        const ra = massToRadius(a.mass);
+        const rb = massToRadius(b.mass);
+        const dx = b.x - a.x;
+        const dy = b.y - a.y;
+        const d = Math.hypot(dx, dy) || 0.001;
+        const minD = (ra + rb) * 0.92;
+        if (d < minD) {
+          const push = (minD - d) * 0.5;
+          const ux = dx / d;
+          const uy = dy / d;
+          a.x -= ux * push;
+          a.y -= uy * push;
+          b.x += ux * push;
+          b.y += uy * push;
+        }
+      }
+    }
+  }
+
+  private handleFood(): void {
+    for (const c of this.cells) {
+      const r = massToRadius(c.mass);
+      for (const f of this.food) {
+        if (!f.alive) continue;
+        const fr = massToRadius(f.mass) * 0.6;
+        if (dist2(c.x, c.y, f.x, f.y) <= (r - fr * 0.2) * (r - fr * 0.2)) {
+          f.alive = false;
+          c.mass += f.mass;
+          this.events.push({ type: 'eatFood', eaterId: c.id, massGained: f.mass, x: f.x, y: f.y });
+        }
+      }
+    }
+    this.food = this.food.filter((f) => f.alive);
+  }
+
+  private handleEjectiles(): void {
+    for (const e of this.ejectiles) {
+      if (!e.alive) continue;
+      e.age += TICK_DT;
+      e.vx *= PHYSICS.ejectDecay;
+      e.vy *= PHYSICS.ejectDecay;
+      e.x += e.vx * TICK_DT;
+      e.y += e.vy * TICK_DT;
+      const r = massToRadius(e.mass);
+      const hitBorder =
+        e.x < r || e.y < r || e.x > this.width - r || e.y > this.height - r;
+      if (hitBorder || e.age > 8) {
+        // Convert to reachable food — border pellets would otherwise sit past the
+        // cell clamp margin and never be edible.
+        e.alive = false;
+        const margin = WORLD.borderPadding + 50;
+        this.food.push({
+          id: this.allocId(),
+          x: clamp(e.x, margin, this.width - margin),
+          y: clamp(e.y, margin, this.height - margin),
+          mass: e.mass,
+          hue: 20 + (e.color % 10) * 28,
+          alive: true,
+        });
+      }
+    }
+
+    for (const c of this.cells) {
+      const r = massToRadius(c.mass);
+      for (const e of this.ejectiles) {
+        if (!e.alive) continue;
+        const er = massToRadius(e.mass);
+        if (dist2(c.x, c.y, e.x, e.y) <= (r - er * 0.15) * (r - er * 0.15)) {
+          e.alive = false;
+          c.mass += e.mass;
+          this.events.push({ type: 'eatFood', eaterId: c.id, massGained: e.mass, x: e.x, y: e.y });
+        }
+      }
+    }
+    this.ejectiles = this.ejectiles.filter((e) => e.alive);
+  }
+
+  private handleEating(): void {
+    // Sort big-first so larger cells get priority
+    const order = this.cells.slice().sort((a, b) => b.mass - a.mass);
+    const eaten = new Set<number>();
+
+    for (const eater of order) {
+      if (eaten.has(eater.id)) continue;
+      const er = massToRadius(eater.mass);
+      for (const prey of order) {
+        if (prey.id === eater.id) continue;
+        if (eaten.has(prey.id)) continue;
+        if (prey.ownerId === eater.ownerId) continue;
+        if (eater.mass < prey.mass * PHYSICS.eatRatio) continue;
+        const pr = massToRadius(prey.mass);
+        const d = Math.hypot(eater.x - prey.x, eater.y - prey.y);
+        if (d < er - pr * (1 - PHYSICS.eatOverlap)) {
+          eaten.add(prey.id);
+          eater.mass += prey.mass;
+          this.events.push({
+            type: 'eat',
+            eaterId: eater.id,
+            preyId: prey.id,
+            massGained: prey.mass,
+            x: prey.x,
+            y: prey.y,
+          });
+          const preyOwner = this.owners.find((o) => o.id === prey.ownerId);
+          const eaterOwner = this.owners.find((o) => o.id === eater.ownerId);
+          if (eaterOwner) eaterOwner.kills += 1;
+          // If prey owner lost all cells
+          if (preyOwner && !this.cells.some((c) => c.ownerId === preyOwner.id && !eaten.has(c.id) && c.id !== prey.id)) {
+            preyOwner.alive = false;
+            this.events.push({ type: 'death', ownerId: preyOwner.id, x: prey.x, y: prey.y, mass: prey.mass });
+          }
+        }
+      }
+    }
+
+    if (eaten.size) {
+      this.cells = this.cells.filter((c) => !eaten.has(c.id));
+    }
+  }
+
+  private handleMerges(): void {
+    let merged = true;
+    while (merged) {
+      merged = false;
+      outer: for (let i = 0; i < this.cells.length; i++) {
+        for (let j = i + 1; j < this.cells.length; j++) {
+          const a = this.cells[i]!;
+          const b = this.cells[j]!;
+          if (a.ownerId !== b.ownerId) continue;
+          if (a.mergeTimer > 0 || b.mergeTimer > 0) continue;
+          const ra = massToRadius(a.mass);
+          const rb = massToRadius(b.mass);
+          const d = Math.hypot(a.x - b.x, a.y - b.y);
+          if (d < (ra + rb) * 0.55) {
+            // Merge into heavier
+            const keep = a.mass >= b.mass ? a : b;
+            const drop = keep === a ? b : a;
+            const total = keep.mass + drop.mass;
+            keep.x = (keep.x * keep.mass + drop.x * drop.mass) / total;
+            keep.y = (keep.y * keep.mass + drop.y * drop.mass) / total;
+            keep.vx = (keep.vx * keep.mass + drop.vx * drop.mass) / total;
+            keep.vy = (keep.vy * keep.mass + drop.vy * drop.mass) / total;
+            keep.mass = total;
+            this.events.push({ type: 'merge', ownerId: keep.ownerId, aId: keep.id, bId: drop.id });
+            this.cells.splice(this.cells.indexOf(drop), 1);
+            merged = true;
+            break outer;
+          }
+        }
+      }
+    }
+  }
+
+  private respawnFood(): void {
+    this.foodDebt += FOOD.respawnPerTick;
+    while (this.foodDebt >= 1 && this.food.length < FOOD.count) {
+      this.foodDebt -= 1;
+      this.spawnFood(false);
+    }
+    if (this.food.length >= FOOD.count) this.foodDebt = 0;
+  }
+
+  private maintainBots(): void {
+    const aliveCount = this.owners.filter(
+      (o) => !o.isPlayer && this.cells.some((c) => c.ownerId === o.id),
+    ).length;
+    const need = PHYSICS.botCount - aliveCount;
+    for (let i = 0; i < need; i++) {
+      const dead = this.owners.find(
+        (o) => !o.isPlayer && !this.cells.some((c) => c.ownerId === o.id),
+      );
+      if (dead) {
+        dead.alive = true;
+        dead.name = randomBotName(this.rng);
+        dead.personality = randomPersonality(this.rng);
+        dead.color = this.rng.int(0, 9);
+        dead.score = 0;
+        dead.kills = 0;
+        dead.timeAlive = 0;
+        const margin = 250;
+        this.spawnOwnerCell(
+          dead,
+          this.rng.range(margin, this.width - margin),
+          this.rng.range(margin, this.height - margin),
+          this.rng.range(14, 40),
+        );
+      } else {
+        this.spawnBot();
+      }
+    }
+  }
+
+  private splitOwner(ownerId: number, dirX: number, dirY: number): void {
+    const cells = this.cells.filter((c) => c.ownerId === ownerId);
+    if (cells.length >= PLAYER.maxCells) return;
+    const mag = Math.hypot(dirX, dirY) || 1;
+    const nx = dirX / mag;
+    const ny = dirY / mag;
+    const candidates = cells
+      .filter((c) => c.mass >= PLAYER.splitMinMass)
+      .sort((a, b) => b.mass - a.mass);
+    const toSplit = candidates.slice(0, Math.max(1, Math.floor((PLAYER.maxCells - cells.length) / 1)));
+    for (const parent of toSplit) {
+      if (this.cells.filter((c) => c.ownerId === ownerId).length >= PLAYER.maxCells) break;
+      if (parent.mass < PLAYER.splitMinMass) continue;
+      const half = parent.mass * 0.5;
+      parent.mass = half;
+      parent.mergeTimer = PLAYER.mergeCooldown;
+      const child: CellState = {
+        id: this.allocId(),
+        ownerId: parent.ownerId,
+        x: parent.x + nx * massToRadius(half) * 0.2,
+        y: parent.y + ny * massToRadius(half) * 0.2,
+        vx: parent.vx + nx * PLAYER.splitSpeed,
+        vy: parent.vy + ny * PLAYER.splitSpeed,
+        mass: half,
+        displayMass: half * 0.7,
+        color: parent.color,
+        name: parent.name,
+        isPlayer: parent.isPlayer,
+        personality: parent.personality,
+        mergeTimer: PLAYER.mergeCooldown,
+        age: 0,
+        boost: PLAYER.splitSpeed,
+      };
+      this.cells.push(child);
+      this.events.push({ type: 'split', ownerId: ownerId, parentId: parent.id, childId: child.id });
+    }
+  }
+
+  private ejectOwner(ownerId: number, dirX: number, dirY: number): void {
+    const cells = this.cells.filter((c) => c.ownerId === ownerId && c.mass >= PLAYER.ejectMinMass);
+    const mag = Math.hypot(dirX, dirY) || 1;
+    const nx = dirX / mag;
+    const ny = dirY / mag;
+    for (const c of cells) {
+      if (c.mass - PLAYER.ejectMass < PLAYER.minMass) continue;
+      c.mass -= PLAYER.ejectMass;
+      const r = massToRadius(c.mass);
+      const e: EjectileState = {
+        id: this.allocId(),
+        x: c.x + nx * (r + 6),
+        y: c.y + ny * (r + 6),
+        vx: c.vx + nx * PLAYER.ejectSpeed,
+        vy: c.vy + ny * PLAYER.ejectSpeed,
+        mass: PLAYER.ejectMass * 0.85,
+        color: c.color,
+        age: 0,
+        alive: true,
+      };
+      this.ejectiles.push(e);
+      this.events.push({ type: 'eject', ownerId, x: e.x, y: e.y });
+    }
+  }
+
+  private botIntent(ownerId: number, group: CellState[]): InputIntent {
+    const owner = this.owners.find((o) => o.id === ownerId);
+    const personality = owner?.personality ?? 'opportunist';
+    let cx = 0;
+    let cy = 0;
+    let mass = 0;
+    for (const c of group) {
+      cx += c.x * c.mass;
+      cy += c.y * c.mass;
+      mass += c.mass;
+    }
+    cx /= mass;
+    cy /= mass;
+
+    // Sense nearby threats / prey / food
+    let threatX = 0;
+    let threatY = 0;
+    let threatW = 0;
+    let preyX = 0;
+    let preyY = 0;
+    let preyW = 0;
+    let foodX = 0;
+    let foodY = 0;
+    let foodW = 0;
+
+    const sense = 900 + Math.sqrt(mass) * 40;
+
+    for (const other of this.cells) {
+      if (other.ownerId === ownerId) continue;
+      const d2 = dist2(cx, cy, other.x, other.y);
+      if (d2 > sense * sense) continue;
+      const d = Math.sqrt(d2) || 1;
+      if (other.mass > mass * PHYSICS.eatRatio) {
+        const w = (other.mass / mass) / d;
+        threatX += (cx - other.x) * w;
+        threatY += (cy - other.y) * w;
+        threatW += w;
+      } else if (mass > other.mass * PHYSICS.eatRatio) {
+        const w = (mass / Math.max(other.mass, 1)) / d;
+        preyX += (other.x - cx) * w;
+        preyY += (other.y - cy) * w;
+        preyW += w;
+      }
+    }
+
+    for (const f of this.food) {
+      if (!f.alive) continue;
+      const d2 = dist2(cx, cy, f.x, f.y);
+      if (d2 > (sense * 0.7) * (sense * 0.7)) continue;
+      const d = Math.sqrt(d2) || 1;
+      const w = 1 / d;
+      foodX += (f.x - cx) * w;
+      foodY += (f.y - cy) * w;
+      foodW += w;
+    }
+
+    // Also consider ejectiles as food
+    for (const e of this.ejectiles) {
+      if (!e.alive) continue;
+      const d2 = dist2(cx, cy, e.x, e.y);
+      if (d2 > sense * sense) continue;
+      const d = Math.sqrt(d2) || 1;
+      const w = 1.4 / d;
+      foodX += (e.x - cx) * w;
+      foodY += (e.y - cy) * w;
+      foodW += w;
+    }
+
+    let dirX = 0;
+    let dirY = 0;
+    let split = false;
+    let eject = false;
+
+    const flee = threatW > 0;
+    const hunt = preyW > 0;
+
+    if (personality === 'timid') {
+      if (flee) {
+        dirX = threatX;
+        dirY = threatY;
+      } else if (foodW > 0) {
+        dirX = foodX;
+        dirY = foodY;
+      } else if (hunt && preyW > foodW * 2) {
+        dirX = preyX * 0.4;
+        dirY = preyY * 0.4;
+      } else {
+        dirX = this.rng.range(-1, 1);
+        dirY = this.rng.range(-1, 1);
+      }
+    } else if (personality === 'hunter') {
+      if (flee && threatW > preyW * 1.2) {
+        dirX = threatX;
+        dirY = threatY;
+      } else if (hunt) {
+        dirX = preyX;
+        dirY = preyY;
+        if (mass > 70 && preyW > 0.002 && this.rng.chance(0.012)) split = true;
+      } else if (foodW > 0) {
+        dirX = foodX;
+        dirY = foodY;
+      } else {
+        dirX = this.rng.range(-1, 1);
+        dirY = this.rng.range(-1, 1);
+      }
+    } else {
+      // opportunist
+      if (flee && threatW > 0.004) {
+        dirX = threatX;
+        dirY = threatY;
+      } else if (hunt && preyW > foodW * 0.8) {
+        dirX = preyX;
+        dirY = preyY;
+        if (mass > 90 && this.rng.chance(0.008)) split = true;
+      } else if (foodW > 0) {
+        dirX = foodX;
+        dirY = foodY;
+      } else {
+        // wander toward map center-ish with noise
+        dirX = (this.width * 0.5 - cx) * 0.001 + this.rng.range(-1, 1);
+        dirY = (this.height * 0.5 - cy) * 0.001 + this.rng.range(-1, 1);
+      }
+      if (!flee && mass > 50 && this.rng.chance(0.004)) eject = true;
+    }
+
+    // Avoid walls
+    const wall = 280;
+    if (cx < wall) dirX += (wall - cx) * 0.02;
+    if (cy < wall) dirY += (wall - cy) * 0.02;
+    if (cx > this.width - wall) dirX -= (cx - (this.width - wall)) * 0.02;
+    if (cy > this.height - wall) dirY -= (cy - (this.height - wall)) * 0.02;
+
+    const l = len({ x: dirX, y: dirY }) || 1;
+    return { dirX: dirX / l, dirY: dirY / l, split, eject };
+  }
+
+  leaderboard(limit = 10): { name: string; mass: number; isPlayer: boolean }[] {
+    const map = new Map<number, { name: string; mass: number; isPlayer: boolean }>();
+    for (const c of this.cells) {
+      const cur = map.get(c.ownerId);
+      if (cur) cur.mass += c.mass;
+      else map.set(c.ownerId, { name: c.name, mass: c.mass, isPlayer: c.isPlayer });
+    }
+    return [...map.values()].sort((a, b) => b.mass - a.mass).slice(0, limit);
+  }
+
+  serialize(): WorldSnapshot {
+    return {
+      tick: this.tick,
+      seed: this.seed,
+      rngState: this.rng.serialize(),
+      nextId: this.nextId,
+      cells: this.cells.map((c) => ({ ...c })),
+      food: this.food.map((f) => ({ ...f })),
+      ejectiles: this.ejectiles.map((e) => ({ ...e })),
+      owners: this.owners.map((o) => ({ ...o })),
+      foodDebt: this.foodDebt,
+      width: this.width,
+      height: this.height,
+    };
+  }
+
+  static fromSnapshot(snap: WorldSnapshot): World {
+    const w = new World(snap.seed);
+    w.tick = snap.tick;
+    w.rng = Rng.from(snap.rngState);
+    w.nextId = snap.nextId;
+    w.cells = snap.cells.map((c) => ({ ...c }));
+    w.food = snap.food.map((f) => ({ ...f }));
+    w.ejectiles = snap.ejectiles.map((e) => ({ ...e }));
+    w.owners = snap.owners.map((o) => ({ ...o }));
+    w.foodDebt = snap.foodDebt;
+    w.width = snap.width;
+    w.height = snap.height;
+    const player = w.owners.find((o) => o.isPlayer);
+    w.playerOwnerId = player?.id ?? 0;
+    return w;
+  }
+}
+
+export { massToRadius };
