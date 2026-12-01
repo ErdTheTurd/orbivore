@@ -319,6 +319,10 @@ export class World {
           a.y -= uy * push;
           b.x += ux * push;
           b.y += uy * push;
+          a.x = clamp(a.x, ra + WORLD.borderPadding, this.width - ra - WORLD.borderPadding);
+          a.y = clamp(a.y, ra + WORLD.borderPadding, this.height - ra - WORLD.borderPadding);
+          b.x = clamp(b.x, rb + WORLD.borderPadding, this.width - rb - WORLD.borderPadding);
+          b.y = clamp(b.y, rb + WORLD.borderPadding, this.height - rb - WORLD.borderPadding);
         }
       }
     }
@@ -389,7 +393,7 @@ export class World {
 
     for (const eater of order) {
       if (eaten.has(eater.id)) continue;
-      const er = massToRadius(eater.mass);
+      let er = massToRadius(eater.mass);
       for (const prey of order) {
         if (prey.id === eater.id) continue;
         if (eaten.has(prey.id)) continue;
@@ -400,6 +404,7 @@ export class World {
         if (d < er - pr * (1 - PHYSICS.eatOverlap)) {
           eaten.add(prey.id);
           eater.mass += prey.mass;
+          er = massToRadius(eater.mass);
           this.events.push({
             type: 'eat',
             eaterId: eater.id,

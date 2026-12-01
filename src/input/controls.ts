@@ -5,6 +5,7 @@ export class Controls {
   pointerX = 0;
   pointerY = 0;
   hasPointer = false;
+  private aimPointerId: number | null = null;
 
   private splitQueued = false;
   private ejectHeld = false;
@@ -72,11 +73,27 @@ export class Controls {
 
   private onFocusLost = (): void => {
     this.ejectHeld = false;
+    this.clearAimPointer();
   };
 
   private onVisibilityChange = (): void => {
-    if (document.visibilityState !== 'visible') this.ejectHeld = false;
+    if (document.visibilityState !== 'visible') {
+      this.ejectHeld = false;
+      this.clearAimPointer();
+    }
   };
+
+  private setAimPointer(id: number, x: number, y: number): void {
+    this.aimPointerId = id;
+    this.pointerX = x;
+    this.pointerY = y;
+    this.hasPointer = true;
+  }
+
+  private clearAimPointer(): void {
+    this.aimPointerId = null;
+    this.hasPointer = false;
+  }
 
   private onSplitBtn = (e: PointerEvent): void => {
     if (!this.enabled) return;
@@ -118,14 +135,12 @@ export class Controls {
 
   private onPointerMove = (e: PointerEvent): void => {
     if (!this.enabled) return;
-    const rect = this.canvas.getBoundingClientRect();
-    this.pointerX = e.clientX - rect.left;
-    this.pointerY = e.clientY - rect.top;
-    this.hasPointer = true;
-
     if (this.joyTouchId === e.pointerId && this.joyActive) {
       this.updateJoy(e.clientX, e.clientY);
+      return;
     }
+    const rect = this.canvas.getBoundingClientRect();
+    this.setAimPointer(e.pointerId, e.clientX - rect.left, e.clientY - rect.top);
   };
 
   private onPointerDown = (e: PointerEvent): void => {
@@ -164,9 +179,7 @@ export class Controls {
     }
 
     const rect = this.canvas.getBoundingClientRect();
-    this.pointerX = e.clientX - rect.left;
-    this.pointerY = e.clientY - rect.top;
-    this.hasPointer = true;
+    this.setAimPointer(e.pointerId, e.clientX - rect.left, e.clientY - rect.top);
   };
 
   private onPointerUp = (e: PointerEvent): void => {
@@ -176,6 +189,10 @@ export class Controls {
       this.joyX = 0;
       this.joyY = 0;
       this.syncJoyDom();
+    }
+    // Mouse hover should keep aiming after click release; only clear touch aims.
+    if (e.pointerId === this.aimPointerId && e.pointerType === 'touch') {
+      this.clearAimPointer();
     }
     if (e.pointerId === this.splitTouchId) this.splitTouchId = null;
     if (e.pointerId === this.ejectTouchId) {
