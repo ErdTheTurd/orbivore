@@ -744,10 +744,11 @@ export class World {
       if (flee && threatW > preyW * 1.35) {
         dirX = threatX;
         dirY = threatY;
-      } else if (leaderW > 0 && mass > playerMass * PHYSICS.eatRatio * 0.92) {
-        // Actively stalk the human leader
-        dirX = leaderX + preyX * 0.35;
-        dirY = leaderY + preyY * 0.35;
+      } else if (leaderW > 0) {
+        // Player is #1 — stalk them. (Bot mass is always <= leader mass, so
+        // never require mass > playerMass * eatRatio here.)
+        dirX = leaderX + preyX * 0.45;
+        dirY = leaderY + preyY * 0.45;
         if (canSplitAttack && this.rng.chance(0.045 * huntLeaderBoost)) split = true;
       } else if (hunt) {
         dirX = preyX;
@@ -757,9 +758,6 @@ export class World {
       } else if (foodW > 0) {
         dirX = foodX;
         dirY = foodY;
-      } else if (leaderW > 0) {
-        dirX = leaderX;
-        dirY = leaderY;
       } else {
         dirX = this.rng.range(-1, 1);
         dirY = this.rng.range(-1, 1);

@@ -20,16 +20,24 @@ async function runDesktop() {
   const log = [];
 
   await page.goto(BASE, { waitUntil: 'networkidle' });
-  const titleText = await page.locator('.brand').innerText();
-  const titleOk = titleText.trim() === 'Orbivore';
-  log.push(`title="${titleText}" ok=${titleOk}`);
+  const titleMetrics = async () =>
+    page.locator('.brand').evaluate((el) => {
+      const text = (el.textContent || '').trim();
+      // Geometry catches background-clip/filter clipping that innerText cannot.
+      const notClipped = el.scrollWidth <= el.clientWidth + 1;
+      const box = el.getBoundingClientRect();
+      return { text, notClipped, width: box.width, scrollWidth: el.scrollWidth, clientWidth: el.clientWidth };
+    });
+  const titleDesktop = await titleMetrics();
+  const titleOk = titleDesktop.text === 'Orbivore' && titleDesktop.notClipped;
+  log.push(`title=${JSON.stringify(titleDesktop)} ok=${titleOk}`);
   await page.screenshot({ path: path.join(OUT, 'orbivore-menu-title.png'), fullPage: true });
 
-  // Narrow viewport title check
   await page.setViewportSize({ width: 390, height: 720 });
   await sleep(200);
-  const titleNarrow = (await page.locator('.brand').innerText()).trim();
-  log.push(`titleNarrow="${titleNarrow}"`);
+  const titleNarrowM = await titleMetrics();
+  const titleNarrowOk = titleNarrowM.text === 'Orbivore' && titleNarrowM.notClipped;
+  log.push(`titleNarrow=${JSON.stringify(titleNarrowM)} ok=${titleNarrowOk}`);
   await page.screenshot({ path: path.join(OUT, 'orbivore-menu-title-mobile.png') });
   await page.setViewportSize({ width: 1280, height: 720 });
 
@@ -92,7 +100,7 @@ async function runDesktop() {
   const gulpParticles = await page.evaluate(() => {
     const pool = window.__orbivore.game.renderer.particles;
     const arr = pool.pool;
-    return arr ? arr.filter((p) => p.alive).length : -1;
+    return arr ? arr.filter((p) => p.alive && (p.kind === 'gulp' || p.kind === 'ring')).length : -1;
   });
   log.push(`gulpParticles=${gulpParticles}`);
 
@@ -203,7 +211,7 @@ async function runDesktop() {
   return {
     log,
     titleOk,
-    titleNarrowOk: titleNarrow === 'Orbivore',
+    titleNarrowOk,
     massGrew: afterEat.mass > 18,
     gulpParticles,
     ejectCount: eject.count,
