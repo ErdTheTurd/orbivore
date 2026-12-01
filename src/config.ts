@@ -10,16 +10,17 @@ export const WORLD = {
 } as const;
 
 export const FOOD = {
-  count: 1100,
-  mass: 1.25,
-  respawnPerTick: 2.0,
+  count: 1750,
+  mass: 3.2,
+  respawnPerTick: 3.2,
 } as const;
 
 export const PLAYER = {
   startMass: 18,
   minMass: 12,
   maxCells: 8,
-  splitMinMass: 36,
+  /** ~2× min cell so early Space works after a little grazing */
+  splitMinMass: 24,
   ejectMinMass: 16,
   ejectMass: 5.5,
   ejectSpeed: 740,
@@ -51,7 +52,7 @@ export const PHYSICS = {
   ejectDecay: 0.982,
   splitDecay: 0.965,
   botCount: 32,
-  ejectVisualMinRadius: 7,
+  ejectVisualMinRadius: 11,
 } as const;
 
 export const COLORS = {
@@ -60,7 +61,7 @@ export const COLORS = {
   border: 'rgba(0, 0, 0, 0.18)',
   ink: '#1a1a1a',
   mute: '#666666',
-  panel: 'rgba(30, 30, 30, 0.72)',
+  panel: 'rgba(28, 28, 28, 0.88)',
   accent: '#2b6cb0',
   danger: '#c53030',
 } as const;

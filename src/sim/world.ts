@@ -641,27 +641,59 @@ export class World {
     }
   }
 
+  private aimDir(
+    dirX: number,
+    dirY: number,
+    fallbackVx: number,
+    fallbackVy: number,
+  ): { nx: number; ny: number } {
+    let nx = dirX;
+    let ny = dirY;
+    let mag = Math.hypot(nx, ny);
+    if (mag < 1e-3) {
+      nx = fallbackVx;
+      ny = fallbackVy;
+      mag = Math.hypot(nx, ny);
+    }
+    if (mag < 1e-3) {
+      nx = 1;
+      ny = 0;
+      mag = 1;
+    }
+    return { nx: nx / mag, ny: ny / mag };
+  }
+
   private splitOwner(ownerId: number, dirX: number, dirY: number): void {
     const cells = this.cells.filter((c) => c.ownerId === ownerId);
-    if (cells.length >= PLAYER.maxCells) return;
-    const mag = Math.hypot(dirX, dirY) || 1;
-    const nx = dirX / mag;
-    const ny = dirY / mag;
+    if (cells.length >= PLAYER.maxCells) {
+      if (ownerId === this.playerOwnerId) {
+        this.events.push({ type: 'splitDenied', ownerId, reason: 'maxCells' });
+      }
+      return;
+    }
     const candidates = cells
       .filter((c) => c.mass >= PLAYER.splitMinMass)
       .sort((a, b) => b.mass - a.mass);
-    const toSplit = candidates.slice(0, Math.max(1, Math.floor((PLAYER.maxCells - cells.length) / 1)));
+    if (!candidates.length) {
+      if (ownerId === this.playerOwnerId) {
+        this.events.push({ type: 'splitDenied', ownerId, reason: 'mass' });
+      }
+      return;
+    }
+    const toSplit = candidates.slice(0, Math.max(1, PLAYER.maxCells - cells.length));
     for (const parent of toSplit) {
       if (this.cells.filter((c) => c.ownerId === ownerId).length >= PLAYER.maxCells) break;
       if (parent.mass < PLAYER.splitMinMass) continue;
+      const { nx, ny } = this.aimDir(dirX, dirY, parent.vx, parent.vy);
       const half = parent.mass * 0.5;
       parent.mass = half;
       parent.mergeTimer = PLAYER.mergeCooldown;
+      const sep = massToRadius(half) * 0.55;
       const child: CellState = {
         id: this.allocId(),
         ownerId: parent.ownerId,
-        x: parent.x + nx * massToRadius(half) * 0.2,
-        y: parent.y + ny * massToRadius(half) * 0.2,
+        x: parent.x + nx * sep,
+        y: parent.y + ny * sep,
         vx: parent.vx + nx * PLAYER.splitSpeed,
         vy: parent.vy + ny * PLAYER.splitSpeed,
         mass: half,
@@ -680,30 +712,24 @@ export class World {
   }
 
   private ejectOwner(ownerId: number, dirX: number, dirY: number): void {
-    const cells = this.cells.filter((c) => c.ownerId === ownerId && c.mass >= PLAYER.ejectMinMass);
-    for (const c of cells) {
-      if (c.mass - PLAYER.ejectMass < PLAYER.minMass) continue;
-      let nx = dirX;
-      let ny = dirY;
-      let mag = Math.hypot(nx, ny);
-      if (mag < 1e-4) {
-        nx = c.vx;
-        ny = c.vy;
-        mag = Math.hypot(nx, ny);
+    const cells = this.cells.filter((c) => c.ownerId === ownerId);
+    const ready = cells.filter(
+      (c) => c.mass >= PLAYER.ejectMinMass && c.mass - PLAYER.ejectMass >= PLAYER.minMass,
+    );
+    if (!ready.length) {
+      if (ownerId === this.playerOwnerId) {
+        this.events.push({ type: 'ejectDenied', ownerId, reason: 'mass' });
       }
-      if (mag < 1e-4) {
-        nx = 1;
-        ny = 0;
-        mag = 1;
-      }
-      nx /= mag;
-      ny /= mag;
+      return;
+    }
+    for (const c of ready) {
+      const { nx, ny } = this.aimDir(dirX, dirY, c.vx, c.vy);
       c.mass -= PLAYER.ejectMass;
       const r = massToRadius(c.mass);
       const e: EjectileState = {
         id: this.allocId(),
-        x: c.x + nx * (r + 10),
-        y: c.y + ny * (r + 10),
+        x: c.x + nx * (r + 14),
+        y: c.y + ny * (r + 14),
         vx: c.vx + nx * PLAYER.ejectSpeed,
         vy: c.vy + ny * PLAYER.ejectSpeed,
         mass: PLAYER.ejectMass * 0.9,

@@ -10,6 +10,24 @@ function sleep(ms) {
   return new Promise((r) => setTimeout(r, ms));
 }
 
+async function parkSafe(page, x = 420, y = 420) {
+  await page.evaluate(({ x, y }) => {
+    const w = window.__orbivore.game.world;
+    for (const c of w.playerCells()) {
+      c.x = x;
+      c.y = y;
+      c.vx = 0;
+      c.vy = 0;
+    }
+    for (const c of w.cells) {
+      if (!c.isPlayer && Math.hypot(c.x - x, c.y - y) < 1100) {
+        c.x += 2000;
+        c.y += 2000;
+      }
+    }
+  }, { x, y });
+}
+
 async function runDesktop() {
   const browser = await chromium.launch({ headless: true });
   const context = await browser.newContext({
@@ -23,7 +41,6 @@ async function runDesktop() {
   const titleMetrics = async () =>
     page.locator('.brand').evaluate((el) => {
       const text = (el.textContent || '').trim();
-      // Geometry catches background-clip/filter clipping that innerText cannot.
       const notClipped = el.scrollWidth <= el.clientWidth + 1;
       const box = el.getBoundingClientRect();
       return { text, notClipped, width: box.width, scrollWidth: el.scrollWidth, clientWidth: el.clientWidth };
@@ -31,57 +48,62 @@ async function runDesktop() {
   const titleDesktop = await titleMetrics();
   const titleOk = titleDesktop.text === 'Orbivore' && titleDesktop.notClipped;
   log.push(`title=${JSON.stringify(titleDesktop)} ok=${titleOk}`);
-  await page.screenshot({ path: path.join(OUT, 'orbivore-menu-title.png'), fullPage: true });
+  await page.screenshot({ path: path.join(OUT, 'orbivore-menu-crisp.png'), fullPage: true });
 
   await page.setViewportSize({ width: 390, height: 720 });
   await sleep(200);
   const titleNarrowM = await titleMetrics();
   const titleNarrowOk = titleNarrowM.text === 'Orbivore' && titleNarrowM.notClipped;
   log.push(`titleNarrow=${JSON.stringify(titleNarrowM)} ok=${titleNarrowOk}`);
-  await page.screenshot({ path: path.join(OUT, 'orbivore-menu-title-mobile.png') });
   await page.setViewportSize({ width: 1280, height: 720 });
 
   await page.fill('#nickInput', 'Playtester');
   await page.click('#playBtn');
   await page.waitForFunction(() => window.__orbivore?.getPhase() === 'playing');
+  // Real keyboard path: focus must leave the menu after Play
+  const focusTag = await page.evaluate(() => document.activeElement?.tagName || '');
+  log.push(`focusAfterPlay=${focusTag}`);
 
-  // Steer into starter food and watch mass + particles
-  for (let i = 0; i < 35; i++) {
+  // Early Space at low mass should toast, not silently fail
+  await parkSafe(page);
+  await page.evaluate(() => {
+    for (const c of window.__orbivore.game.world.playerCells()) c.mass = 19;
+  });
+  await page.keyboard.press('Space');
+  await sleep(200);
+  const deniedToast = await page.evaluate(() => {
+    const t = document.getElementById('toast');
+    return {
+      text: t?.textContent || '',
+      shown: t?.classList.contains('show') || false,
+      cells: window.__orbivore.game.world.playerCells().length,
+    };
+  });
+  log.push(`splitDenied=${JSON.stringify(deniedToast)}`);
+  await page.screenshot({ path: path.join(OUT, 'orbivore-split-denied.png') });
+
+  // Eat a bit for mass growth
+  for (let i = 0; i < 30; i++) {
     await page.evaluate(() => {
-      const g = window.__orbivore.game;
-      const pc = g.world?.playerCentroid();
+      const pc = window.__orbivore.game.world?.playerCentroid();
       if (!pc) return;
       const t = performance.now() / 350;
       window.__orbivore.aimAt(pc.x + Math.cos(t) * 160, pc.y + Math.sin(t) * 160);
     });
-    await sleep(80);
+    await sleep(70);
   }
-  const afterEat = await page.evaluate(() => {
-    const g = window.__orbivore.game;
-    const alive = g.renderer.particles.pool?.filter((p) => p.alive).length
-      ?? g.renderer.particles['pool']?.filter((p) => p.alive).length;
-    // particles.pool is private — probe via spawn + count differently
-    let particleAlive = 0;
-    try {
-      particleAlive = [...g.renderer.particles].length;
-    } catch {
-      /* ignore */
-    }
-    // Force a gulp and count via internal pool reflection
-    const pool = g.renderer.particles;
-    const arr = pool.pool ?? Object.values(pool).find((v) => Array.isArray(v) && v[0]?.kind);
-    if (arr) particleAlive = arr.filter((p) => p.alive).length;
-    return {
-      mass: window.__orbivore.getMass(),
-      displayMass: g.world.playerCells()[0]?.displayMass ?? 0,
-      particleAlive,
-      fps: g.renderer.fps,
-    };
-  });
-  log.push(`afterEat mass=${afterEat.mass.toFixed(1)} display=${afterEat.displayMass.toFixed(1)} particles=${afterEat.particleAlive} fps=${afterEat.fps.toFixed(1)}`);
-  await page.screenshot({ path: path.join(OUT, 'orbivore-eating.png') });
+  const afterEat = await page.evaluate(() => ({
+    mass: window.__orbivore.getMass(),
+    fps: window.__orbivore.game.renderer.fps,
+    foodRadius: (() => {
+      const f = window.__orbivore.game.world.food[0];
+      return f ? Math.max(5.5, Math.sqrt(f.mass) * 4.2 * 1.15) : 0;
+    })(),
+  }));
+  log.push(`afterEat mass=${afterEat.mass.toFixed(1)} fps=${afterEat.fps.toFixed(1)} foodR=${afterEat.foodRadius.toFixed(1)}`);
+  await page.screenshot({ path: path.join(OUT, 'orbivore-hud-pellets.png') });
 
-  // Real eat: drop food under the player, then watch for eat FX produced by the sim
+  // Real eat FX from injected food
   const eatFx = await page.evaluate(
     () =>
       new Promise((resolve) => {
@@ -92,16 +114,15 @@ async function runDesktop() {
         for (let i = 0; i < 12; i++) {
           const id = w.nextId++;
           injected.push(id);
-          w.food.push({ id, x: cell.x, y: cell.y, mass: 1.3, hue: 170, alive: true });
+          w.food.push({ id, x: cell.x, y: cell.y, mass: 2.4, hue: 40 + i * 20, alive: true });
         }
         let peak = 0;
         const started = performance.now();
         const sample = () => {
           const alive = pool.filter((p) => p.alive && (p.kind === 'pop' || p.kind === 'ring')).length;
           peak = Math.max(peak, alive);
-          if (performance.now() - started < 800) {
-            requestAnimationFrame(sample);
-          } else {
+          if (performance.now() - started < 800) requestAnimationFrame(sample);
+          else {
             const ids = new Set(injected);
             const eaten = injected.length - w.food.filter((f) => ids.has(f.id)).length;
             resolve({ eaten, peak: eaten > 0 ? peak : 0 });
@@ -110,61 +131,109 @@ async function runDesktop() {
         requestAnimationFrame(sample);
       }),
   );
-  const gulpParticles = eatFx.peak;
-  log.push(`eatFood=${eatFx.eaten} gulpParticles=${gulpParticles}`);
+  log.push(`eatFood=${eatFx.eaten} gulpParticles=${eatFx.peak}`);
 
-  // Screenshot-only pop; not used for the eat check
-  await page.evaluate(() => {
-    const cell = window.__orbivore.game.world.playerCells()[0];
-    window.__orbivore.game.renderer.particles.spawnGulp(cell.x, cell.y, '#444444', 20);
-  });
-  await page.screenshot({ path: path.join(OUT, 'orbivore-gulp-fx.png') });
+  // FPS hidden by default; F toggles
+  const fpsHiddenDefault = await page.evaluate(() => document.getElementById('fpsChip')?.hidden === true);
+  await page.keyboard.press('F');
+  await sleep(50);
+  const fpsShown = await page.evaluate(() => document.getElementById('fpsChip')?.hidden === false);
+  await page.keyboard.press('F');
+  log.push(`fpsHiddenDefault=${fpsHiddenDefault} fpsToggle=${fpsShown}`);
 
-  // Eject — should work from startMass 18 now
+  // Real keyboard eject (W) at modest mass — no API forceEject
+  await parkSafe(page);
   await page.evaluate(() => {
     const cells = window.__orbivore.game.world.playerCells();
-    for (const c of cells) c.mass = Math.max(c.mass, 22);
-    window.__orbivore.aimAt(cells[0].x + 200, cells[0].y);
+    for (const c of cells) {
+      c.mass = Math.max(c.mass, 22);
+      c.vx = 40;
+    }
+    window.__orbivore.aimAt(cells[0].x + 240, cells[0].y);
   });
-  await page.evaluate(() => window.__orbivore.forceEjectBurst());
-  await sleep(400);
+  await page.keyboard.down('KeyW');
+  await sleep(350);
+  await page.keyboard.up('KeyW');
+  await sleep(80);
   const eject = await page.evaluate(() => ({
     count: window.__orbivore.game.world.ejectiles.length,
     sample: window.__orbivore.game.world.ejectiles[0]
       ? {
           mass: window.__orbivore.game.world.ejectiles[0].mass,
-          vx: window.__orbivore.game.world.ejectiles[0].vx,
+          rApprox: Math.max(11, Math.sqrt(window.__orbivore.game.world.ejectiles[0].mass) * 4.2 * 1.45),
         }
       : null,
   }));
-  log.push(`ejectiles=${eject.count} sample=${JSON.stringify(eject.sample)}`);
+  log.push(`keyboardEject=${JSON.stringify(eject)}`);
   await page.screenshot({ path: path.join(OUT, 'orbivore-eject.png') });
 
-  // Split — park the player far from apex bots first so they don't get eaten mid-test
+  // Real keyboard split (Space) near threshold (~24) and again larger
+  await parkSafe(page);
   await page.evaluate(() => {
-    const w = window.__orbivore.game.world;
-    for (const c of w.playerCells()) {
-      c.x = 400;
-      c.y = 400;
-      c.vx = 0;
-      c.vy = 0;
-      c.mass = Math.max(c.mass, 80);
+    for (const c of window.__orbivore.game.world.playerCells()) {
+      c.mass = 26;
+      c.displayMass = 26;
+      c.vx = 30;
     }
-    // Nudge nearby threats away
-    for (const c of w.cells) {
-      if (!c.isPlayer && Math.hypot(c.x - 400, c.y - 400) < 900) {
-        c.x += 1800;
-        c.y += 1800;
-      }
-    }
+    const pc = window.__orbivore.game.world.playerCentroid();
+    window.__orbivore.aimAt(pc.x + 200, pc.y);
   });
-  await page.evaluate(() => window.__orbivore.split());
-  await sleep(300);
-  const splitCells = await page.evaluate(() => window.__orbivore.game.world.playerCells().length);
-  log.push(`splitCells=${splitCells}`);
+  await page.keyboard.press('Space');
+  await sleep(250);
+  const splitEarly = await page.evaluate(() => {
+    const cells = window.__orbivore.game.world.playerCells();
+    return {
+      count: cells.length,
+      masses: cells.map((c) => Math.round(c.mass * 10) / 10),
+      sep: cells.length > 1 ? Math.hypot(cells[0].x - cells[1].x, cells[0].y - cells[1].y) : 0,
+    };
+  });
+  log.push(`keyboardSplitEarly=${JSON.stringify(splitEarly)}`);
   await page.screenshot({ path: path.join(OUT, 'orbivore-split.png') });
 
-  // Bots threat check
+  // Merge: pull pieces together and expire merge timers
+  await page.evaluate(() => {
+    const cells = window.__orbivore.game.world.playerCells();
+    if (cells.length < 2) return;
+    const cx = cells.reduce((s, c) => s + c.x, 0) / cells.length;
+    const cy = cells.reduce((s, c) => s + c.y, 0) / cells.length;
+    for (const c of cells) {
+      c.x = cx;
+      c.y = cy;
+      c.vx = 0;
+      c.vy = 0;
+      c.mergeTimer = 0.02;
+    }
+  });
+  await sleep(1000);
+  const afterMerge = await page.evaluate(() => window.__orbivore.game.world.playerCells().length);
+  log.push(`afterMergeCells=${afterMerge}`);
+
+  // Thorn pop via real collision
+  await parkSafe(page, 800, 800);
+  const virusPop = await page.evaluate(async () => {
+    const w = window.__orbivore.game.world;
+    const virus = w.viruses[0];
+    if (!virus) return { ok: false, reason: 'no-virus' };
+    // Collapse to one big cell on the virus
+    const keep = w.playerCells()[0];
+    w.cells = w.cells.filter((c) => !c.isPlayer || c.id === keep.id);
+    keep.x = virus.x;
+    keep.y = virus.y;
+    keep.mass = 120;
+    keep.displayMass = 120;
+    keep.vx = 0;
+    keep.vy = 0;
+    const before = w.playerCells().length;
+    // Advance a few ticks via game loop wait
+    await new Promise((r) => setTimeout(r, 200));
+    const after = w.playerCells().length;
+    return { ok: after > before, before, after, virusMass: virus.mass };
+  });
+  log.push(`virusPop=${JSON.stringify(virusPop)}`);
+  await page.screenshot({ path: path.join(OUT, 'orbivore-virus-pop.png') });
+
+  // Bots
   const bots = await page.evaluate(() => {
     const w = window.__orbivore.game.world;
     const masses = w.owners
@@ -194,21 +263,20 @@ async function runDesktop() {
   log.push(`respawn mass=${respawnMass}`);
   await page.screenshot({ path: path.join(OUT, 'orbivore-respawn.png') });
 
-  // More gameplay for video
-  for (let i = 0; i < 25; i++) {
-    await page.evaluate(() => {
-      const pc = window.__orbivore.game.world.playerCentroid();
-      if (!pc) return;
-      const t = performance.now() / 280;
-      window.__orbivore.aimAt(pc.x + Math.cos(t) * 220, pc.y + Math.sin(t) * 180);
-    });
-    await sleep(70);
-  }
+  // Post-respawn keyboard split still works
+  await parkSafe(page);
   await page.evaluate(() => {
-    for (const c of window.__orbivore.game.world.playerCells()) c.mass = 50;
-    window.__orbivore.forceEjectBurst();
+    for (const c of window.__orbivore.game.world.playerCells()) {
+      c.mass = 40;
+      c.displayMass = 40;
+    }
+    const pc = window.__orbivore.game.world.playerCentroid();
+    window.__orbivore.aimAt(pc.x + 180, pc.y - 40);
   });
-  await sleep(500);
+  await page.keyboard.press('Space');
+  await sleep(250);
+  const splitAfterRespawn = await page.evaluate(() => window.__orbivore.game.world.playerCells().length);
+  log.push(`splitAfterRespawn=${splitAfterRespawn}`);
 
   const fps = await page.evaluate(() => window.__orbivore.getFps());
   log.push(`fps=${fps.toFixed(1)}`);
@@ -228,10 +296,18 @@ async function runDesktop() {
     log,
     titleOk,
     titleNarrowOk,
+    focusOk: focusTag === 'CANVAS' || focusTag === 'BODY',
     massGrew: afterEat.mass > 18,
-    gulpParticles,
+    gulpParticles: eatFx.peak,
     ejectCount: eject.count,
-    splitCells,
+    splitCells: splitEarly.count,
+    splitSep: splitEarly.sep,
+    splitDenied: deniedToast.shown && deniedToast.cells === 1,
+    fpsHiddenDefault,
+    fpsToggle: fpsShown,
+    virusPopOk: !!virusPop.ok,
+    mergeOk: afterMerge === 1 || afterMerge < splitEarly.count,
+    splitAfterRespawn,
     apexMass: bots.apex[0]?.mass ?? 0,
     hunters: bots.hunters,
     fps,
@@ -262,7 +338,8 @@ async function runMobile() {
       c.y = 350;
       c.vx = 0;
       c.vy = 0;
-      c.mass = 90;
+      c.mass = 40;
+      c.displayMass = 40;
     }
     for (const c of w.cells) {
       if (!c.isPlayer && Math.hypot(c.x - 350, c.y - 350) < 1000) {
@@ -275,7 +352,7 @@ async function runMobile() {
     ctrl.joyX = 0.7;
     ctrl.joyY = -0.3;
   });
-  await sleep(400);
+  await sleep(200);
   await page.locator('#splitBtn').dispatchEvent('pointerdown', { pointerId: 11, bubbles: true });
   await sleep(300);
   await page.locator('#ejectBtn').dispatchEvent('pointerdown', { pointerId: 12, bubbles: true });
@@ -307,7 +384,6 @@ async function runMobile() {
   return { title, touch, ...state };
 }
 
-// Ensure playwright available
 try {
   await import('playwright');
 } catch {
@@ -321,16 +397,25 @@ const mobile = await runMobile();
 const checks = [
   ['title Orbivore', desktop.titleOk],
   ['title narrow', desktop.titleNarrowOk],
+  ['focus after play', desktop.focusOk],
   ['mass grew / eating', desktop.massGrew],
   ['gulp particles', desktop.gulpParticles > 0],
-  ['eject works', desktop.ejectCount > 0],
-  ['split works', desktop.splitCells > 1],
+  ['keyboard eject', desktop.ejectCount > 0],
+  ['keyboard split', desktop.splitCells > 1 && desktop.splitSep > 8],
+  ['split denied feedback', desktop.splitDenied],
+  ['fps hidden by default', desktop.fpsHiddenDefault],
+  ['fps toggle', desktop.fpsToggle],
+  ['virus pop', desktop.virusPopOk],
+  ['merge', desktop.mergeOk],
   ['apex bot exists', desktop.apexMass >= 100],
   ['hunters present', desktop.hunters >= 3],
   ['desktop fps', desktop.fps > 40],
   ['respawn', desktop.respawnMass > 0],
+  ['split after respawn', desktop.splitAfterRespawn > 1],
   ['mobile title', mobile.title === 'Orbivore'],
   ['mobile touch', mobile.touch === true],
+  ['mobile split', mobile.cells > 1],
+  ['mobile eject', mobile.ejects > 0],
   ['mobile fps', mobile.fps > 30],
 ];
 
