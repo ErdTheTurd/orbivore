@@ -457,20 +457,21 @@ export class World {
     const vr = massToRadius(VIRUS.mass);
     const popped = new Set<number>();
     const additions: CellState[] = [];
+    const projected = new Map<number, number>();
+    for (const c of this.cells) projected.set(c.ownerId, (projected.get(c.ownerId) ?? 0) + 1);
 
     for (const cell of this.cells) {
       if (popped.has(cell.id)) continue;
       if (cell.mass < VIRUS.popMinMass) continue;
-      if (this.cells.filter((c) => c.ownerId === cell.ownerId).length >= PLAYER.maxCells) continue;
       const cr = massToRadius(cell.mass);
       for (const virus of this.viruses) {
         if (dist2(cell.x, cell.y, virus.x, virus.y) > (cr * 0.55 + vr * 0.75) ** 2) continue;
-        popped.add(cell.id);
-        const pieces = Math.min(
-          VIRUS.popPieces,
-          PLAYER.maxCells - this.cells.filter((c) => c.ownerId === cell.ownerId && !popped.has(c.id)).length,
-        );
+        // The parent leaves the owner's count, so it frees one slot for its pieces
+        const slots = PLAYER.maxCells - (projected.get(cell.ownerId) ?? 0) + 1;
+        const pieces = Math.min(VIRUS.popPieces, slots);
         if (pieces < 2) break;
+        popped.add(cell.id);
+        projected.set(cell.ownerId, (projected.get(cell.ownerId) ?? 0) + pieces - 1);
         const pieceMass = cell.mass / pieces;
         const baseAng = this.rng.range(0, Math.PI * 2);
         for (let i = 0; i < pieces; i++) {
