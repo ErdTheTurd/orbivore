@@ -119,6 +119,8 @@ export class Controls {
 
   private onKeyDown = (e: KeyboardEvent): void => {
     if (!this.enabled) return;
+    const t = e.target as HTMLElement | null;
+    if (t && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.isContentEditable)) return;
     if (e.code === 'Space') {
       e.preventDefault();
       this.splitQueued = true;

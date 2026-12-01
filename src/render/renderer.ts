@@ -1,4 +1,4 @@
-import { CELL_PALETTE, FOOD, PHYSICS, VIRUS } from '../config';
+import { CELL_PALETTE, PHYSICS, VIRUS } from '../config';
 import type { World } from '../sim/world';
 import { massToRadius } from '../sim/world';
 import { Background } from './background';
@@ -84,11 +84,11 @@ export class Renderer {
     const top = this.camera.y - halfH - 40;
     const bottom = this.camera.y + halfH + 40;
 
-    const fr = massToRadius(FOOD.mass) * 0.9;
     for (const f of world.food) {
       if (f.x < left || f.x > right || f.y < top || f.y > bottom) continue;
+      const fr = Math.max(6.5, massToRadius(f.mass) * 1.35);
       ctx.beginPath();
-      ctx.fillStyle = `hsl(${f.hue}, 70%, 48%)`;
+      ctx.fillStyle = `hsl(${f.hue}, 72%, 46%)`;
       ctx.arc(f.x, f.y, fr, 0, Math.PI * 2);
       ctx.fill();
     }
@@ -96,11 +96,18 @@ export class Renderer {
     for (const e of world.ejectiles) {
       if (e.x < left || e.x > right || e.y < top || e.y > bottom) continue;
       const color = CELL_PALETTE[e.color % CELL_PALETTE.length] ?? '#3b82f6';
-      const r = Math.max(PHYSICS.ejectVisualMinRadius, massToRadius(e.mass) * 1.15);
+      const r = Math.max(PHYSICS.ejectVisualMinRadius, massToRadius(e.mass) * 1.45);
+      const hex = color.replace('#', '');
+      const cr = parseInt(hex.slice(0, 2), 16);
+      const cg = parseInt(hex.slice(2, 4), 16);
+      const cb = parseInt(hex.slice(4, 6), 16);
       ctx.beginPath();
       ctx.fillStyle = color;
       ctx.arc(e.x, e.y, r, 0, Math.PI * 2);
       ctx.fill();
+      ctx.strokeStyle = `rgb(${Math.round(cr * 0.62)},${Math.round(cg * 0.62)},${Math.round(cb * 0.62)})`;
+      ctx.lineWidth = 2.5;
+      ctx.stroke();
     }
 
     this.drawViruses(world, left, right, top, bottom);

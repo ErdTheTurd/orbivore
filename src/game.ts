@@ -27,6 +27,7 @@ export class Game {
   private raf = 0;
   private onHud: (() => void) | null = null;
   private onDeath: ((stats: DeathStats) => void) | null = null;
+  private onToast: ((msg: string) => void) | null = null;
   private peakMass = 0;
   private deathStats: DeathStats | null = null;
 
@@ -43,6 +44,10 @@ export class Game {
 
   setDeathCallback(fn: (stats: DeathStats) => void): void {
     this.onDeath = fn;
+  }
+
+  setToastCallback(fn: (msg: string) => void): void {
+    this.onToast = fn;
   }
 
   setReducedMotion(v: boolean): void {
@@ -217,6 +222,12 @@ export class Game {
         case 'virusPop':
           this.sfx.split();
           this.renderer.particles.spawnBurst(e.x, e.y, 0, 12, 180);
+          break;
+        case 'splitDenied':
+          this.onToast?.(e.reason === 'maxCells' ? 'Too many cells' : 'Need more mass to split');
+          break;
+        case 'ejectDenied':
+          this.onToast?.('Need more mass to eject');
           break;
         case 'death':
           if (this.world?.playerOwner()?.id === e.ownerId) {

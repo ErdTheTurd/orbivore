@@ -55,23 +55,23 @@ canvas#game {
 
 .leaderboard {
   position: absolute;
-  top: max(10px, env(safe-area-inset-top));
-  right: max(10px, env(safe-area-inset-right));
-  min-width: 148px;
-  padding: 10px 12px;
-  border-radius: 4px;
+  top: max(16px, env(safe-area-inset-top));
+  right: max(16px, env(safe-area-inset-right));
+  min-width: 228px;
+  padding: 16px 18px;
+  border-radius: 10px;
   background: var(--panel);
   color: #fff;
+  border: 1px solid rgba(255, 255, 255, 0.16);
 }
 
 .leaderboard h2 {
-  margin: 0 0 6px;
-  font-size: 12px;
-  font-weight: 700;
-  letter-spacing: 0.04em;
+  margin: 0 0 12px;
+  font-size: 14px;
+  font-weight: 800;
+  letter-spacing: 0.06em;
   text-transform: uppercase;
   color: #fff;
-  opacity: 0.85;
 }
 
 .leaderboard ol {
@@ -83,63 +83,88 @@ canvas#game {
 .leaderboard li {
   display: flex;
   justify-content: space-between;
-  gap: 10px;
-  font-size: 12px;
-  padding: 2px 0;
-  color: rgba(255, 255, 255, 0.85);
+  gap: 16px;
+  font-size: 15px;
+  line-height: 1.4;
+  padding: 4px 0;
+  color: #fff;
 }
 
 .leaderboard li.you {
-  color: #fff;
-  font-weight: 700;
+  font-weight: 800;
 }
 
 .leaderboard .mass {
   font-variant-numeric: tabular-nums;
-  opacity: 0.9;
+  font-weight: 800;
 }
 
 .mass-chip {
   position: absolute;
-  bottom: max(12px, env(safe-area-inset-bottom));
-  left: max(12px, env(safe-area-inset-left));
-  padding: 6px 10px;
-  border-radius: 4px;
+  bottom: max(18px, env(safe-area-inset-bottom));
+  left: max(18px, env(safe-area-inset-left));
+  padding: 12px 16px;
+  border-radius: 10px;
   background: var(--panel);
   color: #fff;
-  font-weight: 700;
-  font-size: 13px;
+  font-weight: 800;
+  font-size: 18px;
+  border: 1px solid rgba(255, 255, 255, 0.16);
 }
 
 .fps-chip {
   position: absolute;
-  bottom: max(12px, env(safe-area-inset-bottom));
-  right: max(12px, env(safe-area-inset-right));
-  padding: 4px 8px;
-  border-radius: 4px;
+  bottom: max(18px, env(safe-area-inset-bottom));
+  right: max(18px, env(safe-area-inset-right));
+  padding: 10px 14px;
+  border-radius: 10px;
   background: var(--panel);
   color: #fff;
-  font-size: 11px;
+  font-size: 14px;
+  font-weight: 800;
   font-variant-numeric: tabular-nums;
+  border: 1px solid rgba(255, 255, 255, 0.16);
 }
 
 .mute-btn {
   position: absolute;
-  top: max(10px, env(safe-area-inset-top));
-  left: max(10px, env(safe-area-inset-left));
-  border: 1px solid rgba(255, 255, 255, 0.25);
+  top: max(16px, env(safe-area-inset-top));
+  left: max(16px, env(safe-area-inset-left));
+  border: 1px solid rgba(255, 255, 255, 0.16);
   background: var(--panel);
   color: #fff;
-  border-radius: 4px;
-  padding: 6px 10px;
+  border-radius: 10px;
+  padding: 12px 16px;
   font-family: var(--font);
-  font-weight: 600;
-  font-size: 12px;
+  font-weight: 800;
+  font-size: 15px;
   cursor: pointer;
 }
 
 .mute-btn:hover {
-  background: rgba(30, 30, 30, 0.88);
+  background: rgba(20, 20, 20, 0.94);
+}
+
+.toast {
+  position: absolute;
+  left: 50%;
+  bottom: max(88px, calc(env(safe-area-inset-bottom) + 72px));
+  transform: translateX(-50%);
+  padding: 10px 16px;
+  border-radius: 8px;
+  background: var(--panel);
+  color: #fff;
+  font-weight: 700;
+  font-size: 14px;
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 0.15s ease;
+  z-index: 8;
+}
+
+.toast.show {
+  opacity: 1;
 }
 
 .touch-controls {
@@ -221,9 +246,7 @@ canvas#game {
   display: grid;
   place-items: center;
   padding: 24px;
-  background: rgba(244, 244, 242, 0.2);
-  backdrop-filter: blur(10px);
-  -webkit-backdrop-filter: blur(10px);
+  background: rgba(244, 244, 242, 0.28);
   opacity: 1;
   transition: opacity 0.25s ease, visibility 0.25s;
 }

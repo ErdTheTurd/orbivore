@@ -93,4 +93,6 @@ export type SimEvent =
   | { type: 'eject'; ownerId: number; x: number; y: number }
   | { type: 'death'; ownerId: number; x: number; y: number; mass: number }
   | { type: 'spawn'; ownerId: number; x: number; y: number }
-  | { type: 'virusPop'; ownerId: number; cellId: number; x: number; y: number };
+  | { type: 'virusPop'; ownerId: number; cellId: number; x: number; y: number }
+  | { type: 'splitDenied'; ownerId: number; reason: 'mass' | 'maxCells' }
+  | { type: 'ejectDenied'; ownerId: number; reason: 'mass' };

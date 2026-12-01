@@ -47,7 +47,8 @@ function mount(): void {
         <h2>Leaders</h2>
         <ol id="leaderList"></ol>
       </div>
-      <div class="fps-chip" id="fpsChip">60 FPS</div>
+      <div class="fps-chip" id="fpsChip" hidden>60 FPS</div>
+      <div class="toast" id="toast" role="status" aria-live="polite"></div>
     </div>
     <div class="touch-controls" id="touchControls">
       <div class="joy-zone" id="joyZone">
@@ -67,7 +68,7 @@ function mount(): void {
           <button class="btn btn-primary" id="playBtn" type="button">Play</button>
         </div>
         <p class="hints">
-          Mouse to move · <kbd>Space</kbd> split · <kbd>W</kbd> eject<br />
+          Mouse to move · <kbd>Space</kbd> split · <kbd>W</kbd> eject · <kbd>F</kbd> FPS<br />
           Avoid green thorns · Mobile: drag + on-screen buttons
         </p>
       </div>
@@ -101,6 +102,7 @@ function mount(): void {
   const massChip = app.querySelector<HTMLElement>('#massChip')!;
   const leaderList = app.querySelector<HTMLOListElement>('#leaderList')!;
   const fpsChip = app.querySelector<HTMLElement>('#fpsChip')!;
+  const toastEl = app.querySelector<HTMLElement>('#toast')!;
   const touchControls = app.querySelector<HTMLElement>('#touchControls')!;
   const splitBtn = app.querySelector<HTMLButtonElement>('#splitBtn')!;
   const ejectBtn = app.querySelector<HTMLButtonElement>('#ejectBtn')!;
@@ -110,6 +112,7 @@ function mount(): void {
   const statTime = app.querySelector<HTMLElement>('#statTime')!;
 
   nickInput.value = loadNick();
+  canvas.tabIndex = -1;
 
   const game = new Game(canvas);
   game.setReducedMotion(matchMedia('(prefers-reduced-motion: reduce)').matches);
@@ -135,11 +138,29 @@ function mount(): void {
     await game.sfx.unlock();
   };
 
+  let toastTimer = 0;
+  let lastToastAt = 0;
+  const showToast = (msg: string) => {
+    const now = performance.now();
+    if (now - lastToastAt < 900) return;
+    lastToastAt = now;
+    toastEl.textContent = msg;
+    toastEl.classList.add('show');
+    window.clearTimeout(toastTimer);
+    toastTimer = window.setTimeout(() => toastEl.classList.remove('show'), 1200);
+  };
+
+  const focusPlay = () => {
+    nickInput.blur();
+    playBtn.blur();
+    canvas.focus({ preventScroll: true });
+  };
+
   game.setHudCallback(() => {
     if (!game.world) return;
     const pc = game.world.playerCentroid();
     massChip.textContent = `Mass ${Math.floor(pc?.mass ?? 0)}`;
-    fpsChip.textContent = `${Math.round(game.renderer.fps)} FPS`;
+    if (!fpsChip.hidden) fpsChip.textContent = `${Math.round(game.renderer.fps)} FPS`;
     const board = game.world.leaderboard(8);
     leaderList.innerHTML = board
       .map(
@@ -149,10 +170,13 @@ function mount(): void {
       .join('');
   });
 
+  game.setToastCallback(showToast);
+
   game.setDeathCallback((stats) => {
     hud.hidden = true;
     touchControls.classList.remove('visible');
     deathScreen.hidden = false;
+    toastEl.classList.remove('show');
     statPeak.textContent = String(Math.floor(stats.peakMass));
     statKills.textContent = String(stats.kills);
     statTime.textContent = formatTime(stats.timeAlive);
@@ -168,6 +192,7 @@ function mount(): void {
     hud.hidden = false;
     game.start(name);
     showTouch();
+    focusPlay();
     game.sfx.ui();
   };
 
@@ -182,6 +207,7 @@ function mount(): void {
     hud.hidden = false;
     game.respawn();
     showTouch();
+    focusPlay();
     game.sfx.ui();
   });
 
@@ -198,6 +224,14 @@ function mount(): void {
     await unlockAudio();
     game.sfx.setMuted(!game.sfx.muted);
     syncMute();
+  });
+
+  window.addEventListener('keydown', (e) => {
+    if (e.code !== 'KeyF' || e.repeat) return;
+    const t = e.target as HTMLElement | null;
+    if (t && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA')) return;
+    if (game.phase !== 'playing' && game.phase !== 'dead') return;
+    fpsChip.hidden = !fpsChip.hidden;
   });
 
   document.addEventListener(
