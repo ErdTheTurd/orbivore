@@ -47,7 +47,6 @@ export class Game {
 
   setReducedMotion(v: boolean): void {
     this.renderer.setReducedMotion(v);
-    this.sfx.setReducedMotion(v);
   }
 
   start(name: string): void {

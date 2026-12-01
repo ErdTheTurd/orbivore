@@ -5,11 +5,6 @@ export class Sfx {
   private master: GainNode | null = null;
   muted = true;
   private unlocked = false;
-  private reducedMotion = false;
-
-  setReducedMotion(v: boolean): void {
-    this.reducedMotion = v;
-  }
 
   async unlock(): Promise<void> {
     if (this.unlocked) return;
@@ -50,7 +45,7 @@ export class Sfx {
     gain = 0.2,
     slideTo?: number,
   ): void {
-    if (!this.ctx || !this.master || this.muted || this.reducedMotion) return;
+    if (!this.ctx || !this.master || this.muted) return;
     const t0 = this.ctx.currentTime;
     const osc = this.ctx.createOscillator();
     const g = this.ctx.createGain();
@@ -67,7 +62,7 @@ export class Sfx {
   }
 
   private noiseBurst(dur: number, gain = 0.12): void {
-    if (!this.ctx || !this.master || this.muted || this.reducedMotion) return;
+    if (!this.ctx || !this.master || this.muted) return;
     const n = Math.floor(this.ctx.sampleRate * dur);
     const buffer = this.ctx.createBuffer(1, n, this.ctx.sampleRate);
     const data = buffer.getChannelData(0);

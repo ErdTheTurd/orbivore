@@ -41,6 +41,8 @@ export class Controls {
   attach(): void {
     window.addEventListener('keydown', this.onKeyDown);
     window.addEventListener('keyup', this.onKeyUp);
+    window.addEventListener('blur', this.onFocusLost);
+    document.addEventListener('visibilitychange', this.onVisibilityChange);
     this.canvas.addEventListener('pointermove', this.onPointerMove);
     this.canvas.addEventListener('pointerdown', this.onPointerDown);
     window.addEventListener('pointerup', this.onPointerUp);
@@ -55,6 +57,8 @@ export class Controls {
   detach(): void {
     window.removeEventListener('keydown', this.onKeyDown);
     window.removeEventListener('keyup', this.onKeyUp);
+    window.removeEventListener('blur', this.onFocusLost);
+    document.removeEventListener('visibilitychange', this.onVisibilityChange);
     this.canvas.removeEventListener('pointermove', this.onPointerMove);
     this.canvas.removeEventListener('pointerdown', this.onPointerDown);
     window.removeEventListener('pointerup', this.onPointerUp);
@@ -65,6 +69,14 @@ export class Controls {
     this.ejectBtn?.removeEventListener('pointercancel', this.onEjectBtnUp);
     this.ejectBtn?.removeEventListener('pointerleave', this.onEjectBtnUp);
   }
+
+  private onFocusLost = (): void => {
+    this.ejectHeld = false;
+  };
+
+  private onVisibilityChange = (): void => {
+    if (document.visibilityState !== 'visible') this.ejectHeld = false;
+  };
 
   private onSplitBtn = (e: PointerEvent): void => {
     if (!this.enabled) return;

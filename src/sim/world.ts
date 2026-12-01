@@ -275,18 +275,17 @@ export class World {
 
   private steerCells(cells: CellState[], dirX: number, dirY: number): void {
     const mag = Math.hypot(dirX, dirY);
+    // Preserve analog magnitude (joystick 0–1); mouse world deltas clamp to full speed.
+    // Dead zone kills 1px finger jitter.
+    const speedScale = mag < 0.12 ? 0 : Math.min(1, mag);
     const nx = mag > 1e-4 ? dirX / mag : 0;
     const ny = mag > 1e-4 ? dirY / mag : 0;
     for (const c of cells) {
-      const spd = speedForMass(c.mass);
+      const spd = speedForMass(c.mass) * speedScale;
       const targetVx = nx * spd;
       const targetVy = ny * spd;
-      // Blend toward target; boost adds residual split velocity
       c.vx += (targetVx - c.vx) * Math.min(1, PHYSICS.friction * TICK_DT);
       c.vy += (targetVy - c.vy) * Math.min(1, PHYSICS.friction * TICK_DT);
-      if (c.boost > 0.5) {
-        // boost already in vx/vy from split impulse; decay handled elsewhere
-      }
     }
   }
 
@@ -350,16 +349,21 @@ export class World {
       e.x += e.vx * TICK_DT;
       e.y += e.vy * TICK_DT;
       const r = massToRadius(e.mass);
-      if (
-        e.x < r ||
-        e.y < r ||
-        e.x > this.width - r ||
-        e.y > this.height - r ||
-        e.age > 8
-      ) {
-        // Settle into food-like pellet
-        e.vx = 0;
-        e.vy = 0;
+      const hitBorder =
+        e.x < r || e.y < r || e.x > this.width - r || e.y > this.height - r;
+      if (hitBorder || e.age > 8) {
+        // Convert to reachable food — border pellets would otherwise sit past the
+        // cell clamp margin and never be edible.
+        e.alive = false;
+        const margin = WORLD.borderPadding + 50;
+        this.food.push({
+          id: this.allocId(),
+          x: clamp(e.x, margin, this.width - margin),
+          y: clamp(e.y, margin, this.height - margin),
+          mass: e.mass,
+          hue: 20 + (e.color % 10) * 28,
+          alive: true,
+        });
       }
     }
 
@@ -472,7 +476,7 @@ export class World {
       const dead = this.owners.find(
         (o) => !o.isPlayer && !this.cells.some((c) => c.ownerId === o.id),
       );
-      if (dead && this.rng.chance(0.7)) {
+      if (dead) {
         dead.alive = true;
         dead.name = randomBotName(this.rng);
         dead.personality = randomPersonality(this.rng);
