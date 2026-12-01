@@ -20,10 +20,11 @@ export const PLAYER = {
   minMass: 12,
   maxCells: 8,
   splitMinMass: 36,
-  ejectMinMass: 28,
-  ejectMass: 4.2,
-  ejectSpeed: 620,
-  splitSpeed: 780,
+  /** Low enough that early-game W / Eject actually works */
+  ejectMinMass: 16,
+  ejectMass: 5.5,
+  ejectSpeed: 740,
+  splitSpeed: 820,
   mergeCooldown: 9.5,
   viewBase: 920,
 } as const;
@@ -36,9 +37,11 @@ export const PHYSICS = {
   friction: 3.2,
   eatRatio: 1.18,
   eatOverlap: 0.72,
-  ejectDecay: 0.985,
+  ejectDecay: 0.982,
   splitDecay: 0.965,
-  botCount: 28,
+  botCount: 32,
+  /** Minimum visual radius for ejectiles (world units) */
+  ejectVisualMinRadius: 9,
 } as const;
 
 export const COLORS = {

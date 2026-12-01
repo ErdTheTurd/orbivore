@@ -69,7 +69,16 @@ export interface WorldSnapshot {
 
 export type SimEvent =
   | { type: 'eat'; eaterId: number; preyId: number; massGained: number; x: number; y: number }
-  | { type: 'eatFood'; eaterId: number; massGained: number; x: number; y: number }
+  | {
+      type: 'eatFood';
+      eaterId: number;
+      massGained: number;
+      x: number;
+      y: number;
+      eaterX: number;
+      eaterY: number;
+      eaterRadius: number;
+    }
   | { type: 'split'; ownerId: number; parentId: number; childId: number }
   | { type: 'merge'; ownerId: number; aId: number; bId: number }
   | { type: 'eject'; ownerId: number; x: number; y: number }

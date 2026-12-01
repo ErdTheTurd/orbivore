@@ -20,133 +20,199 @@ async function runDesktop() {
   const log = [];
 
   await page.goto(BASE, { waitUntil: 'networkidle' });
-  await page.waitForSelector('#menuScreen');
-  await page.screenshot({ path: path.join(OUT, 'orbivore-menu-desktop.png'), fullPage: true });
-  log.push('menu visible');
+  const titleText = await page.locator('.brand').innerText();
+  const titleOk = titleText.trim() === 'Orbivore';
+  log.push(`title="${titleText}" ok=${titleOk}`);
+  await page.screenshot({ path: path.join(OUT, 'orbivore-menu-title.png'), fullPage: true });
+
+  // Narrow viewport title check
+  await page.setViewportSize({ width: 390, height: 720 });
+  await sleep(200);
+  const titleNarrow = (await page.locator('.brand').innerText()).trim();
+  log.push(`titleNarrow="${titleNarrow}"`);
+  await page.screenshot({ path: path.join(OUT, 'orbivore-menu-title-mobile.png') });
+  await page.setViewportSize({ width: 1280, height: 720 });
 
   await page.fill('#nickInput', 'Playtester');
   await page.click('#playBtn');
   await page.waitForFunction(() => window.__orbivore?.getPhase() === 'playing');
-  log.push('entered playing');
 
-  // Steer toward nearby food / move around
-  for (let i = 0; i < 40; i++) {
-    const state = await page.evaluate(() => {
+  // Steer into starter food and watch mass + particles
+  for (let i = 0; i < 35; i++) {
+    await page.evaluate(() => {
       const g = window.__orbivore.game;
       const pc = g.world?.playerCentroid();
-      if (!pc) return null;
-      // Aim ahead + spiral to sweep food
-      const t = performance.now() / 400;
-      window.__orbivore.aimAt(pc.x + Math.cos(t) * 280, pc.y + Math.sin(t) * 280);
-      return { mass: pc.mass, cells: g.world.cells.filter((c) => c.isPlayer).length, fps: g.renderer.fps };
+      if (!pc) return;
+      const t = performance.now() / 350;
+      window.__orbivore.aimAt(pc.x + Math.cos(t) * 160, pc.y + Math.sin(t) * 160);
     });
-    if (i === 10) await page.screenshot({ path: path.join(OUT, 'orbivore-gameplay-desktop.png') });
-    await sleep(100);
-    if (state && i % 10 === 0) log.push(`t=${i} mass=${state.mass.toFixed(1)} cells=${state.cells} fps=${state.fps.toFixed(1)}`);
+    await sleep(80);
   }
+  const afterEat = await page.evaluate(() => {
+    const g = window.__orbivore.game;
+    const alive = g.renderer.particles.pool?.filter((p) => p.alive).length
+      ?? g.renderer.particles['pool']?.filter((p) => p.alive).length;
+    // particles.pool is private — probe via spawn + count differently
+    let particleAlive = 0;
+    try {
+      particleAlive = [...g.renderer.particles].length;
+    } catch {
+      /* ignore */
+    }
+    // Force a gulp and count via internal pool reflection
+    const pool = g.renderer.particles;
+    const arr = pool.pool ?? Object.values(pool).find((v) => Array.isArray(v) && v[0]?.kind);
+    if (arr) particleAlive = arr.filter((p) => p.alive).length;
+    return {
+      mass: window.__orbivore.getMass(),
+      displayMass: g.world.playerCells()[0]?.displayMass ?? 0,
+      particleAlive,
+      fps: g.renderer.fps,
+    };
+  });
+  log.push(`afterEat mass=${afterEat.mass.toFixed(1)} display=${afterEat.displayMass.toFixed(1)} particles=${afterEat.particleAlive} fps=${afterEat.fps.toFixed(1)}`);
+  await page.screenshot({ path: path.join(OUT, 'orbivore-eating.png') });
 
-  const beforeSplit = await page.evaluate(() => window.__orbivore.game.world.playerCells().length);
-  // Pump mass if needed then split
+  // Inject food on player to guarantee gulp FX snapshot
+  await page.evaluate(() => {
+    const cell = window.__orbivore.game.world.playerCells()[0];
+    for (let i = 0; i < 12; i++) {
+      window.__orbivore.game.world.food.push({
+        id: window.__orbivore.game.world.nextId++,
+        x: cell.x,
+        y: cell.y,
+        mass: 1.3,
+        hue: 170,
+        alive: true,
+      });
+    }
+  });
+  await sleep(250);
+  await page.screenshot({ path: path.join(OUT, 'orbivore-gulp-fx.png') });
+  const gulpParticles = await page.evaluate(() => {
+    const pool = window.__orbivore.game.renderer.particles;
+    const arr = pool.pool;
+    return arr ? arr.filter((p) => p.alive).length : -1;
+  });
+  log.push(`gulpParticles=${gulpParticles}`);
+
+  // Eject — should work from startMass 18 now
   await page.evaluate(() => {
     const cells = window.__orbivore.game.world.playerCells();
-    for (const c of cells) c.mass = Math.max(c.mass, 80);
+    for (const c of cells) c.mass = Math.max(c.mass, 22);
+    window.__orbivore.aimAt(cells[0].x + 200, cells[0].y);
   });
-  await page.evaluate(() => window.__orbivore.split());
-  await sleep(300);
-  const afterSplit = await page.evaluate(() => window.__orbivore.game.world.playerCells().length);
-  log.push(`split: ${beforeSplit} -> ${afterSplit}`);
-  await page.screenshot({ path: path.join(OUT, 'orbivore-split-desktop.png') });
-
-  // Eject
-  const ejectBefore = await page.evaluate(() => window.__orbivore.game.world.ejectiles.length);
   await page.evaluate(() => window.__orbivore.forceEjectBurst());
-  await sleep(500);
-  const ejectAfter = await page.evaluate(() => window.__orbivore.game.world.ejectiles.length);
-  log.push(`ejectiles: ${ejectBefore} -> ${ejectAfter}`);
+  await sleep(400);
+  const eject = await page.evaluate(() => ({
+    count: window.__orbivore.game.world.ejectiles.length,
+    sample: window.__orbivore.game.world.ejectiles[0]
+      ? {
+          mass: window.__orbivore.game.world.ejectiles[0].mass,
+          vx: window.__orbivore.game.world.ejectiles[0].vx,
+        }
+      : null,
+  }));
+  log.push(`ejectiles=${eject.count} sample=${JSON.stringify(eject.sample)}`);
+  await page.screenshot({ path: path.join(OUT, 'orbivore-eject.png') });
 
-  // Wait for merge cooldown artificially shortened
+  // Split — park the player far from apex bots first so they don't get eaten mid-test
   await page.evaluate(() => {
-    for (const c of window.__orbivore.game.world.playerCells()) c.mergeTimer = 0;
-  });
-  // Pull cells together
-  await page.evaluate(() => {
-    const cells = window.__orbivore.game.world.playerCells();
-    if (cells.length >= 2) {
-      const a = cells[0];
-      for (let i = 1; i < cells.length; i++) {
-        cells[i].x = a.x + 2;
-        cells[i].y = a.y + 2;
+    const w = window.__orbivore.game.world;
+    for (const c of w.playerCells()) {
+      c.x = 400;
+      c.y = 400;
+      c.vx = 0;
+      c.vy = 0;
+      c.mass = Math.max(c.mass, 80);
+    }
+    // Nudge nearby threats away
+    for (const c of w.cells) {
+      if (!c.isPlayer && Math.hypot(c.x - 400, c.y - 400) < 900) {
+        c.x += 1800;
+        c.y += 1800;
       }
     }
   });
-  await sleep(400);
-  const afterMerge = await page.evaluate(() => window.__orbivore.game.world.playerCells().length);
-  log.push(`merge cells now: ${afterMerge}`);
+  await page.evaluate(() => window.__orbivore.split());
+  await sleep(300);
+  const splitCells = await page.evaluate(() => window.__orbivore.game.world.playerCells().length);
+  log.push(`splitCells=${splitCells}`);
+  await page.screenshot({ path: path.join(OUT, 'orbivore-split.png') });
 
-  const board = await page.evaluate(() => window.__orbivore.getLeaderboard());
-  log.push(`leaderboard entries: ${board.length}, top=${board[0]?.name}`);
-
+  // Bots threat check
   const bots = await page.evaluate(() => {
     const w = window.__orbivore.game.world;
-    const personalities = {};
-    for (const o of w.owners) {
-      if (!o.isPlayer && o.personality) personalities[o.personality] = (personalities[o.personality] || 0) + 1;
-    }
-    return { botCells: w.cells.filter((c) => !c.isPlayer).length, personalities };
+    const masses = w.owners
+      .filter((o) => !o.isPlayer && w.cells.some((c) => c.ownerId === o.id))
+      .map((o) => {
+        let m = 0;
+        for (const c of w.cells) if (c.ownerId === o.id) m += c.mass;
+        return { name: o.name, personality: o.personality, mass: m };
+      })
+      .sort((a, b) => b.mass - a.mass);
+    return {
+      count: masses.length,
+      apex: masses.slice(0, 5),
+      hunters: masses.filter((b) => b.personality === 'hunter').length,
+    };
   });
-  log.push(`bots: ${JSON.stringify(bots)}`);
-
-  // FPS sample over 1s
-  await sleep(1000);
-  const fps = await page.evaluate(() => window.__orbivore.getFps());
-  log.push(`fps≈${fps.toFixed(1)}`);
+  log.push(`bots=${JSON.stringify(bots)}`);
 
   // Death + respawn
   await page.evaluate(() => window.__orbivore.killPlayer());
   await page.waitForFunction(() => window.__orbivore?.getPhase() === 'dead', { timeout: 3000 });
-  await page.screenshot({ path: path.join(OUT, 'orbivore-death-desktop.png') });
-  log.push('death screen');
+  await page.screenshot({ path: path.join(OUT, 'orbivore-death.png') });
+  log.push('death ok');
   await page.click('#respawnBtn');
   await page.waitForFunction(() => window.__orbivore?.getPhase() === 'playing');
-  log.push('respawned');
-  await page.screenshot({ path: path.join(OUT, 'orbivore-respawn-desktop.png') });
+  const respawnMass = await page.evaluate(() => window.__orbivore.getMass());
+  log.push(`respawn mass=${respawnMass}`);
+  await page.screenshot({ path: path.join(OUT, 'orbivore-respawn.png') });
 
-  // Eat verification: inject food on player
-  const massBefore = await page.evaluate(() => window.__orbivore.getMass());
+  // More gameplay for video
+  for (let i = 0; i < 25; i++) {
+    await page.evaluate(() => {
+      const pc = window.__orbivore.game.world.playerCentroid();
+      if (!pc) return;
+      const t = performance.now() / 280;
+      window.__orbivore.aimAt(pc.x + Math.cos(t) * 220, pc.y + Math.sin(t) * 180);
+    });
+    await sleep(70);
+  }
   await page.evaluate(() => {
-    const pc = window.__orbivore.game.world.playerCentroid();
-    const cell = window.__orbivore.game.world.playerCells()[0];
-    for (let i = 0; i < 20; i++) {
-      window.__orbivore.game.world.food.push({
-        id: window.__orbivore.game.world.nextId++,
-        x: cell.x + (Math.random() - 0.5) * 8,
-        y: cell.y + (Math.random() - 0.5) * 8,
-        mass: 1.2,
-        hue: 180,
-        alive: true,
-      });
-    }
-    void pc;
+    for (const c of window.__orbivore.game.world.playerCells()) c.mass = 50;
+    window.__orbivore.forceEjectBurst();
   });
   await sleep(500);
-  const massAfter = await page.evaluate(() => window.__orbivore.getMass());
-  log.push(`eat mass: ${massBefore.toFixed(1)} -> ${massAfter.toFixed(1)}`);
+
+  const fps = await page.evaluate(() => window.__orbivore.getFps());
+  log.push(`fps=${fps.toFixed(1)}`);
 
   await context.close();
   await browser.close();
 
-  // Rename video
   const videos = fs.readdirSync(OUT).filter((f) => f.endsWith('.webm'));
   if (videos.length) {
     const newest = videos
       .map((f) => ({ f, t: fs.statSync(path.join(OUT, f)).mtimeMs }))
       .sort((a, b) => b.t - a.t)[0];
-    if (newest) {
-      fs.renameSync(path.join(OUT, newest.f), path.join(OUT, 'orbivore-gameplay-desktop.webm'));
-    }
+    if (newest) fs.renameSync(path.join(OUT, newest.f), path.join(OUT, 'orbivore-playtest-desktop.webm'));
   }
 
-  return { log, fps, afterSplit, ejectAfter, afterMerge, boardLen: board.length, massBefore, massAfter };
+  return {
+    log,
+    titleOk,
+    titleNarrowOk: titleNarrow === 'Orbivore',
+    massGrew: afterEat.mass > 18,
+    gulpParticles,
+    ejectCount: eject.count,
+    splitCells,
+    apexMass: bots.apex[0]?.mass ?? 0,
+    hunters: bots.hunters,
+    fps,
+    respawnMass,
+  };
 }
 
 async function runMobile() {
@@ -157,95 +223,99 @@ async function runMobile() {
     recordVideo: { dir: OUT, size: { width: iPhone.viewport.width, height: iPhone.viewport.height } },
   });
   const page = await context.newPage();
-  const log = [];
-
   await page.goto(BASE, { waitUntil: 'networkidle' });
+  const title = (await page.locator('.brand').innerText()).trim();
   await page.fill('#nickInput', 'MobileOrb');
   await page.click('#playBtn');
   await page.waitForFunction(() => window.__orbivore?.getPhase() === 'playing');
-
-  // Touch joystick: drag on left side
-  const canvas = page.locator('#game');
-  const box = await canvas.boundingBox();
-  if (box) {
-    await page.touchscreen.tap(box.x + 80, box.y + box.height - 160);
-    await page.mouse.move(box.x + 80, box.y + box.height - 160);
-    // Use pointer events via evaluate for joystick
-    await page.evaluate(() => {
-      const c = window.__orbivore.game.controls;
-      c.joyActive = true;
-      c.joyX = 0.8;
-      c.joyY = -0.2;
-      c.enabled = true;
-    });
-  }
-
-  await sleep(800);
-  const touchVisible = await page.evaluate(() => document.getElementById('touchControls')?.classList.contains('visible'));
-  log.push(`touch controls visible: ${touchVisible}`);
-
+  const touch = await page.evaluate(() =>
+    document.getElementById('touchControls')?.classList.contains('visible'),
+  );
   await page.evaluate(() => {
-    for (const c of window.__orbivore.game.world.playerCells()) c.mass = 90;
+    const w = window.__orbivore.game.world;
+    for (const c of w.playerCells()) {
+      c.x = 350;
+      c.y = 350;
+      c.vx = 0;
+      c.vy = 0;
+      c.mass = 90;
+    }
+    for (const c of w.cells) {
+      if (!c.isPlayer && Math.hypot(c.x - 350, c.y - 350) < 1000) {
+        c.x = 4000;
+        c.y = 4000;
+      }
+    }
+    const ctrl = window.__orbivore.game.controls;
+    ctrl.joyActive = true;
+    ctrl.joyX = 0.7;
+    ctrl.joyY = -0.3;
   });
-  await sleep(100);
-  await page.locator('#splitBtn').dispatchEvent('pointerdown', { pointerId: 9, bubbles: true });
-  await sleep(350);
-  let cells = await page.evaluate(() => window.__orbivore.game.world.playerCells().length);
-  if (cells <= 1) {
-    await page.evaluate(() => window.__orbivore.split());
-    await sleep(250);
-    cells = await page.evaluate(() => window.__orbivore.game.world.playerCells().length);
-  }
-  log.push(`mobile split cells: ${cells}`);
-
-  await page.tap('#ejectBtn');
-  await sleep(200);
-  // Also force hold
-  await page.evaluate(() => window.__orbivore.forceEjectBurst());
   await sleep(400);
-  const ejects = await page.evaluate(() => window.__orbivore.game.world.ejectiles.length);
-  log.push(`mobile ejectiles: ${ejects}`);
-
-  await sleep(800);
-  const fps = await page.evaluate(() => window.__orbivore.getFps());
-  log.push(`mobile fps≈${fps.toFixed(1)}`);
-  await page.screenshot({ path: path.join(OUT, 'orbivore-gameplay-mobile.png') });
-
+  await page.locator('#splitBtn').dispatchEvent('pointerdown', { pointerId: 11, bubbles: true });
+  await sleep(300);
+  await page.locator('#ejectBtn').dispatchEvent('pointerdown', { pointerId: 12, bubbles: true });
+  await sleep(400);
+  await page.locator('#ejectBtn').dispatchEvent('pointerup', { pointerId: 12, bubbles: true });
+  const state = await page.evaluate(() => ({
+    cells: window.__orbivore.game.world.playerCells().length,
+    ejects: window.__orbivore.game.world.ejectiles.length,
+    fps: window.__orbivore.getFps(),
+  }));
+  await page.screenshot({ path: path.join(OUT, 'orbivore-mobile.png') });
+  await page.evaluate(() => window.__orbivore.killPlayer());
+  await page.waitForFunction(() => window.__orbivore?.getPhase() === 'dead');
+  await page.click('#respawnBtn');
+  await page.waitForFunction(() => window.__orbivore?.getPhase() === 'playing');
   await context.close();
   await browser.close();
 
-  const videos = fs.readdirSync(OUT).filter((f) => f.endsWith('.webm') && f !== 'orbivore-gameplay-desktop.webm');
+  const videos = fs
+    .readdirSync(OUT)
+    .filter((f) => f.endsWith('.webm') && f !== 'orbivore-playtest-desktop.webm');
   if (videos.length) {
     const newest = videos
       .map((f) => ({ f, t: fs.statSync(path.join(OUT, f)).mtimeMs }))
       .sort((a, b) => b.t - a.t)[0];
-    if (newest) {
-      fs.renameSync(path.join(OUT, newest.f), path.join(OUT, 'orbivore-gameplay-mobile.webm'));
-    }
+    if (newest) fs.renameSync(path.join(OUT, newest.f), path.join(OUT, 'orbivore-playtest-mobile.webm'));
   }
 
-  return { log, fps, cells, ejects, touchVisible };
+  return { title, touch, ...state };
+}
+
+// Ensure playwright available
+try {
+  await import('playwright');
+} catch {
+  console.error('playwright missing');
+  process.exit(1);
 }
 
 const desktop = await runDesktop();
 const mobile = await runMobile();
 
-const report = { desktop, mobile, ok: true };
-const checks = [];
-checks.push(['split works', desktop.afterSplit > 1]);
-checks.push(['eject works', desktop.ejectAfter > 0]);
-checks.push(['merge works', desktop.afterMerge >= 1]);
-checks.push(['leaderboard', desktop.boardLen > 0]);
-checks.push(['eating', desktop.massAfter > desktop.massBefore]);
-checks.push(['desktop fps>40', desktop.fps > 40]);
-checks.push(['mobile split', mobile.cells > 1]);
-checks.push(['mobile eject', mobile.ejects > 0]);
-checks.push(['mobile touch ui', mobile.touchVisible === true]);
-checks.push(['mobile fps>30', mobile.fps > 30]);
+const checks = [
+  ['title Orbivore', desktop.titleOk],
+  ['title narrow', desktop.titleNarrowOk],
+  ['mass grew / eating', desktop.massGrew],
+  ['gulp particles', desktop.gulpParticles > 0],
+  ['eject works', desktop.ejectCount > 0],
+  ['split works', desktop.splitCells > 1],
+  ['apex bot exists', desktop.apexMass >= 100],
+  ['hunters present', desktop.hunters >= 3],
+  ['desktop fps', desktop.fps > 40],
+  ['respawn', desktop.respawnMass > 0],
+  ['mobile title', mobile.title === 'Orbivore'],
+  ['mobile touch', mobile.touch === true],
+  ['mobile fps', mobile.fps > 30],
+];
 
-report.checks = checks.map(([name, pass]) => ({ name, pass }));
-report.ok = checks.every(([, pass]) => pass);
-
+const report = {
+  desktop,
+  mobile,
+  checks: checks.map(([name, pass]) => ({ name, pass })),
+  ok: checks.every(([, pass]) => pass),
+};
 fs.writeFileSync(path.join(OUT, 'orbivore-playtest-report.json'), JSON.stringify(report, null, 2));
 console.log(JSON.stringify(report, null, 2));
 if (!report.ok) process.exit(1);

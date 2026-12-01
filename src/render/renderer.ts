@@ -1,4 +1,4 @@
-import { CELL_PALETTE, FOOD } from '../config';
+import { CELL_PALETTE, FOOD, PHYSICS } from '../config';
 import type { World } from '../sim/world';
 import { massToRadius } from '../sim/world';
 import { Background } from './background';
@@ -95,10 +95,25 @@ export class Renderer {
 
     for (const e of world.ejectiles) {
       if (e.x < left || e.x > right || e.y < top || e.y > bottom) continue;
-      const r = massToRadius(e.mass);
+      const color = CELL_PALETTE[e.color % CELL_PALETTE.length] ?? '#26d0ce';
+      const r = Math.max(PHYSICS.ejectVisualMinRadius, massToRadius(e.mass) * 1.35);
+      const glow = ctx.createRadialGradient(e.x, e.y, 0, e.x, e.y, r * 2.1);
+      glow.addColorStop(0, color);
+      glow.addColorStop(0.45, color);
+      glow.addColorStop(1, 'rgba(0,0,0,0)');
+      ctx.globalAlpha = 0.55;
+      ctx.fillStyle = glow;
       ctx.beginPath();
-      ctx.fillStyle = CELL_PALETTE[e.color % CELL_PALETTE.length] ?? '#26d0ce';
+      ctx.arc(e.x, e.y, r * 2.1, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.globalAlpha = 1;
+      ctx.beginPath();
+      ctx.fillStyle = color;
       ctx.arc(e.x, e.y, r, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.beginPath();
+      ctx.fillStyle = 'rgba(255,255,255,0.45)';
+      ctx.arc(e.x - r * 0.25, e.y - r * 0.28, r * 0.35, 0, Math.PI * 2);
       ctx.fill();
     }
 

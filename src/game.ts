@@ -175,13 +175,13 @@ export class Game {
       switch (e.type) {
         case 'eatFood':
           this.sfx.gulp();
-          this.renderer.particles.spawnGulp(e.x, e.y, '#9ff3ef');
-          this.renderer.jelly.impulse(e.eaterId, 0.25);
+          this.renderer.particles.spawnGulp(e.eaterX, e.eaterY, '#b8fff6', e.eaterRadius);
+          this.renderer.jelly.impulse(e.eaterId, 0.55);
           break;
         case 'eat':
           this.sfx.eat();
-          this.renderer.particles.spawnBurst(e.x, e.y, 0, 28, 260);
-          this.renderer.jelly.impulse(e.eaterId, 0.7);
+          this.renderer.particles.spawnBurst(e.x, e.y, 0, 34, 300);
+          this.renderer.jelly.impulse(e.eaterId, 0.95);
           break;
         case 'split':
           this.sfx.split();
@@ -190,6 +190,7 @@ export class Game {
           break;
         case 'eject':
           this.sfx.eject();
+          this.renderer.particles.spawnEjectTrail(e.x, e.y, '#ff9a6b');
           break;
         case 'merge':
           this.sfx.merge();
