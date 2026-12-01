@@ -107,11 +107,11 @@ export class Game {
     const frame = (ts: number) => {
       this.raf = requestAnimationFrame(frame);
       // Always derive dt from the rAF timestamp — never from frame count
-      let dt = (ts - this.lastTs) / 1000;
+      const rawDt = (ts - this.lastTs) / 1000;
       this.lastTs = ts;
-      // Clamp spiral-of-death; leave enough for multi-tick catch-up
-      if (dt > 0.05) dt = 0.05;
-      this.tick(dt);
+      this.renderer.recordFrame(rawDt);
+      // Clamp spiral-of-death for simulation only
+      this.tick(Math.min(rawDt, 0.05));
     };
     this.raf = requestAnimationFrame(frame);
   }

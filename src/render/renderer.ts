@@ -9,6 +9,8 @@ import { JellySystem } from './jelly';
 import { ParticlePool } from './particles';
 
 interface MergeGhost {
+  sx: number;
+  sy: number;
   x: number;
   y: number;
   tx: number;
@@ -87,6 +89,8 @@ export class Renderer {
   ): void {
     if (this.reducedMotion) return;
     this.mergeGhosts.push({
+      sx: fromX,
+      sy: fromY,
       x: fromX,
       y: fromY,
       tx: toX,
@@ -99,11 +103,14 @@ export class Renderer {
     });
   }
 
-  update(world: World, dt: number): void {
-    this.frameDt = dt;
-    this.frameMsRing.push(dt * 1000);
+  /** Records the unclamped rAF interval so stalls show up in frame telemetry. */
+  recordFrame(rawDt: number): void {
+    this.frameDt = rawDt;
+    this.frameMsRing.push(rawDt * 1000);
     if (this.frameMsRing.length > FRAME_SAMPLES) this.frameMsRing.shift();
+  }
 
+  update(world: World, dt: number): void {
     this.frames++;
     this.fpsAccum += dt;
     if (this.fpsAccum >= 0.5) {
@@ -135,8 +142,8 @@ export class Renderer {
         minY = Math.min(minY, y - r);
         maxY = Math.max(maxY, y + r);
       }
-      const cx = mx / m;
-      const cy = my / m;
+      const cx = (minX + maxX) / 2;
+      const cy = (minY + maxY) / 2;
       this.camera.followPieces(cx, cy, m, maxX - minX, maxY - minY, this.width, this.height);
     }
 
@@ -150,8 +157,8 @@ export class Renderer {
       g.life += dt;
       const t = clamp01(g.life / g.maxLife);
       const ease = t * t * (3 - 2 * t);
-      g.x = lerp(g.x, g.tx, 0.35 + ease * 0.45);
-      g.y = lerp(g.y, g.ty, 0.35 + ease * 0.45);
+      g.x = lerp(g.sx, g.tx, ease);
+      g.y = lerp(g.sy, g.ty, ease);
     }
     this.mergeGhosts = this.mergeGhosts.filter((g) => g.life < g.maxLife);
   }

@@ -649,8 +649,6 @@ export class World {
             keep.vx = (keep.vx * keep.mass + drop.vx * drop.mass) / total;
             keep.vy = (keep.vy * keep.mass + drop.vy * drop.mass) / total;
             keep.mass = total;
-            keep.displayMass = keep.displayMass + drop.displayMass;
-            keep.prevDisplayMass = keep.displayMass;
             this.cells.splice(this.cells.indexOf(drop), 1);
             merged = true;
             break outer;
