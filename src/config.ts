@@ -46,22 +46,39 @@ export const PHYSICS = {
   radiusScale: 4.2,
   baseSpeed: 340,
   speedMassExponent: 0.38,
-  friction: 3.2,
+  /** Steer responsiveness (1/s). Bigger cells divide this by mass^exp → heavier feel. */
+  steerRate: 7.2,
+  steerMassExponent: 0.28,
+  /** Soft leftover of split/eject launch (per tick multiplier). */
+  splitDecay: 0.972,
   eatRatio: 1.18,
   eatOverlap: 0.72,
-  ejectDecay: 0.982,
-  splitDecay: 0.965,
+  ejectDecay: 0.984,
   botCount: 32,
   ejectVisualMinRadius: 11,
+  /** Display-mass ease rate (1/s) toward true mass. */
+  displayMassRate: 9.5,
+  /** Same-owner merge glide attract strength. */
+  mergeAttract: 2.4,
+} as const;
+
+export const CAMERA = {
+  /** Critically-damped follow frequency (Hz). */
+  followFreq: 3.4,
+  zoomFreq: 2.6,
+  /** Extra framing pad so all player pieces stay on screen. */
+  framePad: 1.42,
+  minZoom: 0.28,
+  maxZoom: 1.35,
 } as const;
 
 export const COLORS = {
-  arena: '#f4f4f2',
-  grid: 'rgba(0, 0, 0, 0.06)',
-  border: 'rgba(0, 0, 0, 0.18)',
+  arena: '#f2f3f0',
+  grid: 'rgba(40, 55, 45, 0.055)',
+  border: 'rgba(40, 55, 45, 0.16)',
   ink: '#1a1a1a',
-  mute: '#666666',
-  panel: 'rgba(28, 28, 28, 0.88)',
+  mute: '#5c6570',
+  panel: 'rgba(24, 28, 32, 0.82)',
   accent: '#2b6cb0',
   danger: '#c53030',
 } as const;

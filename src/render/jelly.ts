@@ -3,7 +3,8 @@ import { angleOf, lerp } from '../math';
 import type { CellState } from '../sim/types';
 import { massToRadius } from '../sim/world';
 
-const SEGMENTS = 24;
+/** Enough verts for smooth AA outlines without looking polygonal. */
+const SEGMENTS = 48;
 
 export interface JellyBody {
   cellId: number;
@@ -11,6 +12,16 @@ export interface JellyBody {
   velocities: Float32Array;
   stretch: number;
   jiggle: number;
+}
+
+export interface CellDrawPose {
+  x: number;
+  y: number;
+  displayMass: number;
+  color: number;
+  name: string;
+  id: number;
+  mass: number;
 }
 
 function parseHex(hex: string): { r: number; g: number; b: number } {
@@ -69,7 +80,7 @@ export class JellySystem {
       const b = this.bodies.get(c.id);
       if (!b) continue;
       const speed = Math.hypot(c.vx, c.vy);
-      const targetStretch = this.reducedMotion ? 0 : Math.min(0.14, speed / 1100);
+      const targetStretch = this.reducedMotion ? 0 : Math.min(0.12, speed / 1200);
       b.stretch = lerp(b.stretch, targetStretch, 1 - Math.pow(0.001, dt));
       b.jiggle = Math.max(0, b.jiggle - dt * 2.2);
 
@@ -84,17 +95,17 @@ export class JellySystem {
       for (let i = 0; i < SEGMENTS; i++) {
         const ang = (i / SEGMENTS) * Math.PI * 2;
         const align = Math.cos(ang - heading);
-        const target = align * b.stretch * baseR * 0.4;
+        const target = align * b.stretch * baseR * 0.35;
         const o = b.offsets[i]!;
-        const force = (target - o) * 48 - b.velocities[i]! * 8;
+        const force = (target - o) * 52 - b.velocities[i]! * 9;
         b.velocities[i]! += force * dt;
-        b.velocities[i]! += Math.sin(performance.now() * 0.006 + i * 1.3 + c.id) * b.jiggle * 5 * dt;
+        b.velocities[i]! += Math.sin(performance.now() * 0.005 + i * 1.3 + c.id) * b.jiggle * 4 * dt;
         b.offsets[i]! += b.velocities[i]! * dt;
       }
     }
   }
 
-  drawCell(ctx: CanvasRenderingContext2D, cell: CellState, showName: boolean, alpha = 1): void {
+  drawCell(ctx: CanvasRenderingContext2D, cell: CellDrawPose, showName: boolean, alpha = 1): void {
     const b = this.bodies.get(cell.id);
     const r = massToRadius(cell.displayMass);
     const color = CELL_PALETTE[cell.color % CELL_PALETTE.length] ?? '#3b82f6';
@@ -116,6 +127,9 @@ export class JellySystem {
       else ctx.lineTo(x, y);
     }
     ctx.closePath();
+    // Crisp AA: round joins on the stroked rim
+    ctx.lineJoin = 'round';
+    ctx.lineCap = 'round';
     ctx.fillStyle = color;
     ctx.fill();
     ctx.strokeStyle = border;

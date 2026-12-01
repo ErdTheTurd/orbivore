@@ -1,10 +1,26 @@
 import { CELL_PALETTE, PHYSICS, VIRUS } from '../config';
+import { lerp } from '../math';
+import type { EjectileState } from '../sim/types';
 import type { World } from '../sim/world';
 import { massToRadius } from '../sim/world';
 import { Background } from './background';
 import { Camera } from './camera';
 import { JellySystem } from './jelly';
 import { ParticlePool } from './particles';
+
+interface MergeGhost {
+  x: number;
+  y: number;
+  tx: number;
+  ty: number;
+  fromR: number;
+  toR: number;
+  color: number;
+  life: number;
+  maxLife: number;
+}
+
+const FRAME_SAMPLES = 120;
 
 export class Renderer {
   readonly canvas: HTMLCanvasElement;
@@ -18,8 +34,15 @@ export class Renderer {
   height = 0;
   dpr = 1;
   fps = 60;
+  /** Latest frame dt in seconds (rAF-derived). */
+  frameDt = 1 / 60;
+  /** Ring of recent frame times (ms) for consistency checks. */
+  readonly frameMsRing: number[] = [];
   private frames = 0;
   private fpsAccum = 0;
+  private alpha = 1;
+  private reducedMotion = false;
+  private mergeGhosts: MergeGhost[] = [];
 
   constructor(canvas: HTMLCanvasElement) {
     this.canvas = canvas;
@@ -29,9 +52,15 @@ export class Renderer {
   }
 
   setReducedMotion(v: boolean): void {
+    this.reducedMotion = v;
     this.particles.setReducedMotion(v);
     this.jelly.setReducedMotion(v);
     this.background.setReducedMotion(v);
+    this.camera.setReducedMotion(v);
+  }
+
+  setAlpha(alpha: number): void {
+    this.alpha = this.reducedMotion ? 1 : clamp01(alpha);
   }
 
   resize(cssW: number, cssH: number): void {
@@ -43,9 +72,38 @@ export class Renderer {
     this.canvas.style.width = `${cssW}px`;
     this.canvas.style.height = `${cssH}px`;
     this.ctx.setTransform(this.dpr, 0, 0, this.dpr, 0, 0);
+    // Prefer crisp strokes over blurry scale
+    this.ctx.imageSmoothingEnabled = true;
+  }
+
+  spawnMergeGhost(
+    fromX: number,
+    fromY: number,
+    toX: number,
+    toY: number,
+    fromMass: number,
+    toMass: number,
+    color: number,
+  ): void {
+    if (this.reducedMotion) return;
+    this.mergeGhosts.push({
+      x: fromX,
+      y: fromY,
+      tx: toX,
+      ty: toY,
+      fromR: massToRadius(fromMass),
+      toR: massToRadius(Math.max(toMass * 0.35, fromMass * 0.2)),
+      color,
+      life: 0,
+      maxLife: 0.28,
+    });
   }
 
   update(world: World, dt: number): void {
+    this.frameDt = dt;
+    this.frameMsRing.push(dt * 1000);
+    if (this.frameMsRing.length > FRAME_SAMPLES) this.frameMsRing.shift();
+
     this.frames++;
     this.fpsAccum += dt;
     if (this.fpsAccum >= 0.5) {
@@ -54,17 +112,67 @@ export class Renderer {
       this.fpsAccum = 0;
     }
 
-    const pc = world.playerCentroid();
-    if (pc) this.camera.follow(pc.x, pc.y, pc.mass, this.width, this.height);
+    const a = this.alpha;
+    const pcs = world.playerCells();
+    if (pcs.length) {
+      let mx = 0;
+      let my = 0;
+      let m = 0;
+      let minX = Infinity;
+      let maxX = -Infinity;
+      let minY = Infinity;
+      let maxY = -Infinity;
+      for (const c of pcs) {
+        const x = lerp(c.prevX, c.x, a);
+        const y = lerp(c.prevY, c.y, a);
+        const dm = lerp(c.prevDisplayMass, c.displayMass, a);
+        const r = massToRadius(dm);
+        mx += x * c.mass;
+        my += y * c.mass;
+        m += c.mass;
+        minX = Math.min(minX, x - r);
+        maxX = Math.max(maxX, x + r);
+        minY = Math.min(minY, y - r);
+        maxY = Math.max(maxY, y + r);
+      }
+      const cx = mx / m;
+      const cy = my / m;
+      this.camera.followPieces(cx, cy, m, maxX - minX, maxY - minY, this.width, this.height);
+    }
+
     this.camera.update(dt);
     this.background.update(dt);
     this.jelly.sync(world.cells);
     this.jelly.update(world.cells, dt);
     this.particles.update(dt);
+
+    for (const g of this.mergeGhosts) {
+      g.life += dt;
+      const t = clamp01(g.life / g.maxLife);
+      const ease = t * t * (3 - 2 * t);
+      g.x = lerp(g.x, g.tx, 0.35 + ease * 0.45);
+      g.y = lerp(g.y, g.ty, 0.35 + ease * 0.45);
+    }
+    this.mergeGhosts = this.mergeGhosts.filter((g) => g.life < g.maxLife);
+  }
+
+  /** Frame-time consistency: avg / p95 / max ms and a simple jitter score. */
+  frameStats(): { avg: number; p95: number; max: number; jitter: number; samples: number } {
+    const samples = this.frameMsRing.slice();
+    if (!samples.length) return { avg: 0, p95: 0, max: 0, jitter: 0, samples: 0 };
+    const sorted = samples.slice().sort((a, b) => a - b);
+    const avg = samples.reduce((s, v) => s + v, 0) / samples.length;
+    const p95 = sorted[Math.min(sorted.length - 1, Math.floor(sorted.length * 0.95))]!;
+    const max = sorted[sorted.length - 1]!;
+    let varSum = 0;
+    for (const v of samples) varSum += (v - avg) * (v - avg);
+    const jitter = Math.sqrt(varSum / samples.length);
+    return { avg, p95, max, jitter, samples: samples.length };
   }
 
   draw(world: World): void {
     const ctx = this.ctx;
+    const a = this.alpha;
     ctx.setTransform(this.dpr, 0, 0, this.dpr, 0, 0);
 
     this.background.draw(
@@ -74,6 +182,7 @@ export class Renderer {
       this.width,
       this.height,
       this.camera.zoom,
+      this.dpr,
     );
 
     const zoom = this.camera.zoom;
@@ -94,33 +203,75 @@ export class Renderer {
     }
 
     for (const e of world.ejectiles) {
-      if (e.x < left || e.x > right || e.y < top || e.y > bottom) continue;
-      const color = CELL_PALETTE[e.color % CELL_PALETTE.length] ?? '#3b82f6';
-      const r = Math.max(PHYSICS.ejectVisualMinRadius, massToRadius(e.mass) * 1.45);
-      const hex = color.replace('#', '');
-      const cr = parseInt(hex.slice(0, 2), 16);
-      const cg = parseInt(hex.slice(2, 4), 16);
-      const cb = parseInt(hex.slice(4, 6), 16);
-      ctx.beginPath();
-      ctx.fillStyle = color;
-      ctx.arc(e.x, e.y, r, 0, Math.PI * 2);
-      ctx.fill();
-      ctx.strokeStyle = `rgb(${Math.round(cr * 0.62)},${Math.round(cg * 0.62)},${Math.round(cb * 0.62)})`;
-      ctx.lineWidth = 2.5;
-      ctx.stroke();
+      const ex = lerp(e.prevX, e.x, a);
+      const ey = lerp(e.prevY, e.y, a);
+      if (ex < left || ex > right || ey < top || ey > bottom) continue;
+      this.drawEjectile(ctx, e, ex, ey);
     }
 
     this.drawViruses(world, left, right, top, bottom);
 
-    const cells = world.cells.slice().sort((a, b) => a.displayMass - b.displayMass);
-    for (const c of cells) {
-      const r = massToRadius(c.displayMass);
-      if (c.x + r < left || c.x - r > right || c.y + r < top || c.y - r > bottom) continue;
-      this.jelly.drawCell(ctx, c, true);
+    const poses = world.cells.map((c) => ({
+      cell: c,
+      x: lerp(c.prevX, c.x, a),
+      y: lerp(c.prevY, c.y, a),
+      displayMass: lerp(c.prevDisplayMass, c.displayMass, a),
+    }));
+    poses.sort((a, b) => a.displayMass - b.displayMass);
+    for (const p of poses) {
+      const r = massToRadius(p.displayMass);
+      if (p.x + r < left || p.x - r > right || p.y + r < top || p.y - r > bottom) continue;
+      this.jelly.drawCell(
+        ctx,
+        {
+          id: p.cell.id,
+          x: p.x,
+          y: p.y,
+          displayMass: p.displayMass,
+          color: p.cell.color,
+          name: p.cell.name,
+          mass: p.cell.mass,
+        },
+        true,
+      );
     }
 
+    this.drawMergeGhosts(ctx);
     this.particles.draw(ctx);
     ctx.setTransform(this.dpr, 0, 0, this.dpr, 0, 0);
+  }
+
+  private drawEjectile(ctx: CanvasRenderingContext2D, e: EjectileState, x: number, y: number): void {
+    const color = CELL_PALETTE[e.color % CELL_PALETTE.length] ?? '#3b82f6';
+    const r = Math.max(PHYSICS.ejectVisualMinRadius, massToRadius(e.mass) * 1.45);
+    const hex = color.replace('#', '');
+    const cr = parseInt(hex.slice(0, 2), 16);
+    const cg = parseInt(hex.slice(2, 4), 16);
+    const cb = parseInt(hex.slice(4, 6), 16);
+    ctx.beginPath();
+    ctx.fillStyle = color;
+    ctx.arc(x, y, r, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.strokeStyle = `rgb(${Math.round(cr * 0.62)},${Math.round(cg * 0.62)},${Math.round(cb * 0.62)})`;
+    ctx.lineWidth = 2.5;
+    ctx.lineJoin = 'round';
+    ctx.stroke();
+  }
+
+  private drawMergeGhosts(ctx: CanvasRenderingContext2D): void {
+    for (const g of this.mergeGhosts) {
+      const t = clamp01(g.life / g.maxLife);
+      const ease = t * t * (3 - 2 * t);
+      const r = lerp(g.fromR, g.toR, ease);
+      const color = CELL_PALETTE[g.color % CELL_PALETTE.length] ?? '#3b82f6';
+      ctx.save();
+      ctx.globalAlpha = 0.85 * (1 - ease);
+      ctx.beginPath();
+      ctx.fillStyle = color;
+      ctx.arc(g.x, g.y, Math.max(2, r), 0, Math.PI * 2);
+      ctx.fill();
+      ctx.restore();
+    }
   }
 
   private drawViruses(
@@ -132,7 +283,6 @@ export class Renderer {
   ): void {
     const ctx = this.ctx;
     const r = massToRadius(VIRUS.mass);
-    // Irregular thorn bush: dense bristles on a flat core (not a regular star)
     const bristles = 18;
     for (const v of world.viruses) {
       if (v.x + r < left || v.x - r > right || v.y + r < top || v.y - r > bottom) continue;
@@ -144,6 +294,7 @@ export class Renderer {
       ctx.fill();
       ctx.strokeStyle = VIRUS.border;
       ctx.lineWidth = 3.5;
+      ctx.lineJoin = 'round';
       ctx.stroke();
 
       for (let i = 0; i < bristles; i++) {
@@ -181,4 +332,8 @@ export class Renderer {
       this.height,
     );
   }
+}
+
+function clamp01(n: number): number {
+  return Math.max(0, Math.min(1, n));
 }

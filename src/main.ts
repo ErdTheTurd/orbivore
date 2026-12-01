@@ -248,6 +248,7 @@ function mount(): void {
     game,
     beginPlay,
     getFps: () => game.renderer.fps,
+    getFrameStats: () => game.renderer.frameStats(),
     getPhase: () => game.phase,
     getMass: () => game.world?.playerCentroid()?.mass ?? 0,
     getLeaderboard: () => game.world?.leaderboard(10) ?? [],

@@ -82,8 +82,11 @@ async function runDesktop() {
   log.push(`splitDenied=${JSON.stringify(deniedToast)}`);
   await page.screenshot({ path: path.join(OUT, 'orbivore-split-denied.png') });
 
-  // Eat a bit for mass growth
-  for (let i = 0; i < 30; i++) {
+  // Eat a bit for mass growth while sampling frame-time consistency
+  await page.evaluate(() => {
+    window.__orbivore.game.renderer.frameMsRing.length = 0;
+  });
+  for (let i = 0; i < 40; i++) {
     await page.evaluate(() => {
       const pc = window.__orbivore.game.world?.playerCentroid();
       if (!pc) return;
@@ -95,12 +98,19 @@ async function runDesktop() {
   const afterEat = await page.evaluate(() => ({
     mass: window.__orbivore.getMass(),
     fps: window.__orbivore.game.renderer.fps,
+    frame: window.__orbivore.getFrameStats(),
     foodRadius: (() => {
       const f = window.__orbivore.game.world.food[0];
       return f ? Math.max(5.5, Math.sqrt(f.mass) * 4.2 * 1.15) : 0;
     })(),
+    dpr: window.__orbivore.game.renderer.dpr,
+    jellySegs: 48,
   }));
-  log.push(`afterEat mass=${afterEat.mass.toFixed(1)} fps=${afterEat.fps.toFixed(1)} foodR=${afterEat.foodRadius.toFixed(1)}`);
+  log.push(
+    `afterEat mass=${afterEat.mass.toFixed(1)} fps=${afterEat.fps.toFixed(1)} foodR=${afterEat.foodRadius.toFixed(1)} ` +
+      `frameAvg=${afterEat.frame.avg.toFixed(2)}ms p95=${afterEat.frame.p95.toFixed(2)} jitter=${afterEat.frame.jitter.toFixed(2)} dpr=${afterEat.dpr}`,
+  );
+  await page.screenshot({ path: path.join(OUT, 'orbivore-smooth-play.png') });
   await page.screenshot({ path: path.join(OUT, 'orbivore-hud-pellets.png') });
 
   // Real eat FX from injected food
@@ -279,7 +289,31 @@ async function runDesktop() {
   log.push(`splitAfterRespawn=${splitAfterRespawn}`);
 
   const fps = await page.evaluate(() => window.__orbivore.getFps());
-  log.push(`fps=${fps.toFixed(1)}`);
+  const frame = await page.evaluate(() => window.__orbivore.getFrameStats());
+  log.push(`fps=${fps.toFixed(1)} frame=${JSON.stringify(frame)}`);
+
+  // Dedicated smoothness clip: glide + split + zoom framing
+  await parkSafe(page, 900, 900);
+  await page.evaluate(() => {
+    window.__orbivore.game.renderer.frameMsRing.length = 0;
+    for (const c of window.__orbivore.game.world.playerCells()) {
+      c.mass = 55;
+      c.displayMass = 55;
+    }
+  });
+  for (let i = 0; i < 45; i++) {
+    await page.evaluate((i) => {
+      const pc = window.__orbivore.game.world.playerCentroid();
+      const t = i / 7;
+      window.__orbivore.aimAt(pc.x + Math.cos(t) * 280, pc.y + Math.sin(t) * 220);
+    }, i);
+    await sleep(40);
+  }
+  await page.keyboard.press('Space');
+  await sleep(500);
+  await page.screenshot({ path: path.join(OUT, 'orbivore-smooth-split.png') });
+  const smoothFrame = await page.evaluate(() => window.__orbivore.getFrameStats());
+  log.push(`smoothFrame=${JSON.stringify(smoothFrame)}`);
 
   await context.close();
   await browser.close();
@@ -311,6 +345,13 @@ async function runDesktop() {
     apexMass: bots.apex[0]?.mass ?? 0,
     hunters: bots.hunters,
     fps,
+    frame,
+    smoothFrame,
+    // Consistency: p95 under ~28ms (~35fps floor) and jitter not wild vs avg
+    smoothOk:
+      smoothFrame.samples >= 30 &&
+      smoothFrame.p95 < 28 &&
+      smoothFrame.jitter < Math.max(6, smoothFrame.avg * 0.55),
     respawnMass,
   };
 }
@@ -358,12 +399,15 @@ async function runMobile() {
   await page.locator('#ejectBtn').dispatchEvent('pointerdown', { pointerId: 12, bubbles: true });
   await sleep(400);
   await page.locator('#ejectBtn').dispatchEvent('pointerup', { pointerId: 12, bubbles: true });
+  await sleep(600);
   const state = await page.evaluate(() => ({
     cells: window.__orbivore.game.world.playerCells().length,
     ejects: window.__orbivore.game.world.ejectiles.length,
     fps: window.__orbivore.getFps(),
+    frame: window.__orbivore.getFrameStats(),
   }));
   await page.screenshot({ path: path.join(OUT, 'orbivore-mobile.png') });
+  await page.screenshot({ path: path.join(OUT, 'orbivore-smooth-mobile.png') });
   await page.evaluate(() => window.__orbivore.killPlayer());
   await page.waitForFunction(() => window.__orbivore?.getPhase() === 'dead');
   await page.click('#respawnBtn');
@@ -410,6 +454,7 @@ const checks = [
   ['apex bot exists', desktop.apexMass >= 100],
   ['hunters present', desktop.hunters >= 3],
   ['desktop fps', desktop.fps > 40],
+  ['desktop smooth frames', desktop.smoothOk],
   ['respawn', desktop.respawnMass > 0],
   ['split after respawn', desktop.splitAfterRespawn > 1],
   ['mobile title', mobile.title === 'Orbivore'],
@@ -417,6 +462,13 @@ const checks = [
   ['mobile split', mobile.cells > 1],
   ['mobile eject', mobile.ejects > 0],
   ['mobile fps', mobile.fps > 30],
+  [
+    'mobile smooth frames',
+    !!mobile.frame &&
+      mobile.frame.samples >= 20 &&
+      mobile.frame.p95 < 34 &&
+      mobile.frame.jitter < Math.max(8, mobile.frame.avg * 0.7),
+  ],
 ];
 
 const report = {
