@@ -118,14 +118,14 @@ export class Controls {
 
   private onPointerMove = (e: PointerEvent): void => {
     if (!this.enabled) return;
+    if (this.joyTouchId === e.pointerId && this.joyActive) {
+      this.updateJoy(e.clientX, e.clientY);
+      return;
+    }
     const rect = this.canvas.getBoundingClientRect();
     this.pointerX = e.clientX - rect.left;
     this.pointerY = e.clientY - rect.top;
     this.hasPointer = true;
-
-    if (this.joyTouchId === e.pointerId && this.joyActive) {
-      this.updateJoy(e.clientX, e.clientY);
-    }
   };
 
   private onPointerDown = (e: PointerEvent): void => {
@@ -175,6 +175,7 @@ export class Controls {
       this.joyTouchId = null;
       this.joyX = 0;
       this.joyY = 0;
+      this.hasPointer = false;
       this.syncJoyDom();
     }
     if (e.pointerId === this.splitTouchId) this.splitTouchId = null;
