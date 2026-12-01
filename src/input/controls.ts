@@ -190,7 +190,10 @@ export class Controls {
       this.joyY = 0;
       this.syncJoyDom();
     }
-    if (e.pointerId === this.aimPointerId) this.clearAimPointer();
+    // Mouse hover should keep aiming after click release; only clear touch aims.
+    if (e.pointerId === this.aimPointerId && e.pointerType === 'touch') {
+      this.clearAimPointer();
+    }
     if (e.pointerId === this.splitTouchId) this.splitTouchId = null;
     if (e.pointerId === this.ejectTouchId) {
       this.ejectTouchId = null;
