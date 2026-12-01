@@ -1,4 +1,4 @@
-import { FOOD, PHYSICS, PLAYER, TICK_DT, WORLD } from '../config';
+import { FOOD, PHYSICS, PLAYER, TICK_DT, VIRUS, WORLD } from '../config';
 import { clamp, dist2, len } from '../math';
 import { randomBotName, randomPersonality } from './names';
 import { Rng } from './rng';
@@ -9,6 +9,7 @@ import type {
   FoodState,
   OwnerState,
   SimEvent,
+  VirusState,
   WorldSnapshot,
 } from './types';
 
@@ -38,6 +39,7 @@ export class World {
   cells: CellState[] = [];
   food: FoodState[] = [];
   ejectiles: EjectileState[] = [];
+  viruses: VirusState[] = [];
   owners: OwnerState[] = [];
   foodDebt = 0;
   events: SimEvent[] = [];
@@ -78,7 +80,7 @@ export class World {
         x: clamp(px + Math.cos(a) * d, 60, this.width - 60),
         y: clamp(py + Math.sin(a) * d, 60, this.height - 60),
         mass: FOOD.mass * this.rng.range(0.9, 1.3),
-        hue: this.rng.range(150, 210),
+        hue: this.rng.range(0, 360),
         alive: true,
       });
     }
@@ -89,6 +91,31 @@ export class World {
     this.spawnBot('opportunist', this.rng.range(100, 160));
     for (let i = 3; i < PHYSICS.botCount; i++) {
       this.spawnBot();
+    }
+
+    this.spawnViruses();
+  }
+
+  private spawnViruses(): void {
+    const margin = 350;
+    for (let i = 0; i < VIRUS.count; i++) {
+      let x = this.rng.range(margin, this.width - margin);
+      let y = this.rng.range(margin, this.height - margin);
+      // Keep clear of the player's starter bloom
+      const pc = this.playerCentroid();
+      if (pc) {
+        for (let tries = 0; tries < 10; tries++) {
+          x = this.rng.range(margin, this.width - margin);
+          y = this.rng.range(margin, this.height - margin);
+          if (dist2(x, y, pc.x, pc.y) > 650 * 650) break;
+        }
+      }
+      this.viruses.push({
+        id: this.allocId(),
+        x,
+        y,
+        mass: VIRUS.mass,
+      });
     }
   }
 
@@ -242,9 +269,8 @@ export class World {
       c.age += TICK_DT;
       c.mergeTimer = Math.max(0, c.mergeTimer - TICK_DT);
       c.boost = Math.max(0, c.boost * PHYSICS.splitDecay);
-      // Display mass ease
-      // Slow ease so gulps read as a juicy size pop, not an instant jump
-      c.displayMass += (c.mass - c.displayMass) * 0.07;
+      // Crisp size ease (readable pop without sparkle gimmicks)
+      c.displayMass += (c.mass - c.displayMass) * 0.14;
     }
 
     for (const o of this.owners) {
@@ -260,6 +286,7 @@ export class World {
     this.integrate();
     this.handleFood();
     this.handleEjectiles();
+    this.handleViruses();
     this.handleEating();
     this.handleMerges();
     this.respawnFood();
@@ -423,6 +450,72 @@ export class World {
       }
     }
     this.ejectiles = this.ejectiles.filter((e) => e.alive);
+  }
+
+  /** Oversized cells that hit a thorn bush burst into outward pieces. */
+  private handleViruses(): void {
+    const vr = massToRadius(VIRUS.mass);
+    const popped = new Set<number>();
+    const additions: CellState[] = [];
+    const projected = new Map<number, number>();
+    for (const c of this.cells) projected.set(c.ownerId, (projected.get(c.ownerId) ?? 0) + 1);
+
+    for (const cell of this.cells) {
+      if (popped.has(cell.id)) continue;
+      if (cell.mass < VIRUS.popMinMass) continue;
+      const cr = massToRadius(cell.mass);
+      for (const virus of this.viruses) {
+        if (dist2(cell.x, cell.y, virus.x, virus.y) > (cr * 0.55 + vr * 0.75) ** 2) continue;
+        // The parent leaves the owner's count, so it frees one slot for its pieces
+        const slots = PLAYER.maxCells - (projected.get(cell.ownerId) ?? 0) + 1;
+        const pieces = Math.min(VIRUS.popPieces, slots);
+        if (pieces < 2) break;
+        popped.add(cell.id);
+        projected.set(cell.ownerId, (projected.get(cell.ownerId) ?? 0) + pieces - 1);
+        const pieceMass = cell.mass / pieces;
+        const baseAng = this.rng.range(0, Math.PI * 2);
+        for (let i = 0; i < pieces; i++) {
+          const ang = baseAng + (i / pieces) * Math.PI * 2;
+          const child: CellState = {
+            id: this.allocId(),
+            ownerId: cell.ownerId,
+            x: cell.x + Math.cos(ang) * cr * 0.25,
+            y: cell.y + Math.sin(ang) * cr * 0.25,
+            vx: Math.cos(ang) * PLAYER.splitSpeed * 0.85,
+            vy: Math.sin(ang) * PLAYER.splitSpeed * 0.85,
+            mass: pieceMass,
+            displayMass: pieceMass * 0.75,
+            color: cell.color,
+            name: cell.name,
+            isPlayer: cell.isPlayer,
+            personality: cell.personality,
+            mergeTimer: PLAYER.mergeCooldown * 0.85,
+            age: 0,
+            boost: PLAYER.splitSpeed * 0.85,
+          };
+          additions.push(child);
+          this.events.push({
+            type: 'split',
+            ownerId: cell.ownerId,
+            parentId: cell.id,
+            childId: child.id,
+          });
+        }
+        this.events.push({
+          type: 'virusPop',
+          ownerId: cell.ownerId,
+          cellId: cell.id,
+          x: cell.x,
+          y: cell.y,
+        });
+        break;
+      }
+    }
+
+    if (popped.size) {
+      this.cells = this.cells.filter((c) => !popped.has(c.id));
+      this.cells.push(...additions);
+    }
   }
 
   private handleEating(): void {
@@ -781,6 +874,20 @@ export class World {
       if (!flee && mass > 45 && this.rng.chance(0.01)) eject = true;
     }
 
+    // Big cells steer clear of thorn bushes
+    if (mass >= VIRUS.popMinMass * 0.9) {
+      const vr = massToRadius(VIRUS.mass);
+      for (const virus of this.viruses) {
+        const d2 = dist2(cx, cy, virus.x, virus.y);
+        const avoidR = 280 + vr;
+        if (d2 < avoidR * avoidR) {
+          const d = Math.sqrt(d2) || 1;
+          dirX += ((cx - virus.x) / d) * 2.2;
+          dirY += ((cy - virus.y) / d) * 2.2;
+        }
+      }
+    }
+
     const wall = 280;
     if (cx < wall) dirX += (wall - cx) * 0.02;
     if (cy < wall) dirY += (wall - cy) * 0.02;
@@ -810,6 +917,7 @@ export class World {
       cells: this.cells.map((c) => ({ ...c })),
       food: this.food.map((f) => ({ ...f })),
       ejectiles: this.ejectiles.map((e) => ({ ...e })),
+      viruses: this.viruses.map((v) => ({ ...v })),
       owners: this.owners.map((o) => ({ ...o })),
       foodDebt: this.foodDebt,
       width: this.width,
@@ -825,6 +933,7 @@ export class World {
     w.cells = snap.cells.map((c) => ({ ...c }));
     w.food = snap.food.map((f) => ({ ...f }));
     w.ejectiles = snap.ejectiles.map((e) => ({ ...e }));
+    w.viruses = (snap.viruses ?? []).map((v) => ({ ...v }));
     w.owners = snap.owners.map((o) => ({ ...o }));
     w.foodDebt = snap.foodDebt;
     w.width = snap.width;

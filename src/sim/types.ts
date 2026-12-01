@@ -41,6 +41,14 @@ export interface EjectileState {
   alive: boolean;
 }
 
+/** Spiky green hazard — pops oversized cells into pieces. */
+export interface VirusState {
+  id: number;
+  x: number;
+  y: number;
+  mass: number;
+}
+
 export interface OwnerState {
   id: number;
   name: string;
@@ -61,6 +69,7 @@ export interface WorldSnapshot {
   cells: CellState[];
   food: FoodState[];
   ejectiles: EjectileState[];
+  viruses: VirusState[];
   owners: OwnerState[];
   foodDebt: number;
   width: number;
@@ -83,4 +92,5 @@ export type SimEvent =
   | { type: 'merge'; ownerId: number; aId: number; bId: number }
   | { type: 'eject'; ownerId: number; x: number; y: number }
   | { type: 'death'; ownerId: number; x: number; y: number; mass: number }
-  | { type: 'spawn'; ownerId: number; x: number; y: number };
+  | { type: 'spawn'; ownerId: number; x: number; y: number }
+  | { type: 'virusPop'; ownerId: number; cellId: number; x: number; y: number };

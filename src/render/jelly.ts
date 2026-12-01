@@ -3,7 +3,7 @@ import { angleOf, lerp } from '../math';
 import type { CellState } from '../sim/types';
 import { massToRadius } from '../sim/world';
 
-const SEGMENTS = 28;
+const SEGMENTS = 24;
 
 export interface JellyBody {
   cellId: number;
@@ -13,7 +13,21 @@ export interface JellyBody {
   jiggle: number;
 }
 
-/** Soft-body rim simulation per cell — pooled and reused. */
+function parseHex(hex: string): { r: number; g: number; b: number } {
+  const h = hex.replace('#', '');
+  return {
+    r: parseInt(h.slice(0, 2), 16),
+    g: parseInt(h.slice(2, 4), 16),
+    b: parseInt(h.slice(4, 6), 16),
+  };
+}
+
+function shade(hex: string, t: number): string {
+  const { r, g, b } = parseHex(hex);
+  return `rgb(${Math.round(r * t)},${Math.round(g * t)},${Math.round(b * t)})`;
+}
+
+/** Understated physical rim wobble — flat fill, darker same-hue border. */
 export class JellySystem {
   private bodies = new Map<number, JellyBody>();
   private reducedMotion = false;
@@ -44,9 +58,9 @@ export class JellySystem {
   impulse(cellId: number, amount: number): void {
     const b = this.bodies.get(cellId);
     if (!b) return;
-    b.jiggle = Math.min(1.8, b.jiggle + amount);
+    b.jiggle = Math.min(0.9, b.jiggle + amount * 0.55);
     for (let i = 0; i < SEGMENTS; i++) {
-      b.velocities[i]! += (Math.random() - 0.5) * amount * 40;
+      b.velocities[i]! += (Math.random() - 0.5) * amount * 18;
     }
   }
 
@@ -55,9 +69,9 @@ export class JellySystem {
       const b = this.bodies.get(c.id);
       if (!b) continue;
       const speed = Math.hypot(c.vx, c.vy);
-      const targetStretch = this.reducedMotion ? 0 : Math.min(0.42, speed / 620);
+      const targetStretch = this.reducedMotion ? 0 : Math.min(0.14, speed / 1100);
       b.stretch = lerp(b.stretch, targetStretch, 1 - Math.pow(0.001, dt));
-      b.jiggle = Math.max(0, b.jiggle - dt * 1.35);
+      b.jiggle = Math.max(0, b.jiggle - dt * 2.2);
 
       if (this.reducedMotion) {
         b.offsets.fill(0);
@@ -66,47 +80,30 @@ export class JellySystem {
       }
 
       const heading = angleOf(c.vx, c.vy);
+      const baseR = massToRadius(c.displayMass);
       for (let i = 0; i < SEGMENTS; i++) {
         const ang = (i / SEGMENTS) * Math.PI * 2;
-        // Stretch along velocity: front pushes out, sides pull in
         const align = Math.cos(ang - heading);
-        const target = align * b.stretch * massToRadius(c.displayMass) * 0.72;
-        // Spring toward target + noise jiggle
+        const target = align * b.stretch * baseR * 0.4;
         const o = b.offsets[i]!;
-        const force = (target - o) * 38 - b.velocities[i]! * 6.5;
+        const force = (target - o) * 48 - b.velocities[i]! * 8;
         b.velocities[i]! += force * dt;
-        // Continuous micro wobble
-        b.velocities[i]! += Math.sin(performance.now() * 0.008 + i * 1.7 + c.id) * b.jiggle * 12 * dt;
+        b.velocities[i]! += Math.sin(performance.now() * 0.006 + i * 1.3 + c.id) * b.jiggle * 5 * dt;
         b.offsets[i]! += b.velocities[i]! * dt;
       }
     }
   }
 
-  drawCell(
-    ctx: CanvasRenderingContext2D,
-    cell: CellState,
-    showName: boolean,
-    alpha = 1,
-  ): void {
+  drawCell(ctx: CanvasRenderingContext2D, cell: CellState, showName: boolean, alpha = 1): void {
     const b = this.bodies.get(cell.id);
     const r = massToRadius(cell.displayMass);
-    const color = CELL_PALETTE[cell.color % CELL_PALETTE.length] ?? '#26d0ce';
+    const color = CELL_PALETTE[cell.color % CELL_PALETTE.length] ?? '#3b82f6';
+    const border = shade(color, 0.62);
 
     ctx.save();
     ctx.globalAlpha = alpha;
     ctx.translate(cell.x, cell.y);
 
-    // Soft glow
-    const glow = ctx.createRadialGradient(0, 0, r * 0.2, 0, 0, r * 1.35);
-    glow.addColorStop(0, hexAlpha(color, 0.35));
-    glow.addColorStop(0.55, hexAlpha(color, 0.12));
-    glow.addColorStop(1, hexAlpha(color, 0));
-    ctx.fillStyle = glow;
-    ctx.beginPath();
-    ctx.arc(0, 0, r * 1.35, 0, Math.PI * 2);
-    ctx.fill();
-
-    // Jelly path
     ctx.beginPath();
     for (let i = 0; i <= SEGMENTS; i++) {
       const idx = i % SEGMENTS;
@@ -119,66 +116,33 @@ export class JellySystem {
       else ctx.lineTo(x, y);
     }
     ctx.closePath();
-
-    const body = ctx.createRadialGradient(-r * 0.25, -r * 0.3, r * 0.1, 0, 0, r);
-    body.addColorStop(0, mixWhite(color, 0.45));
-    body.addColorStop(0.45, color);
-    body.addColorStop(1, shade(color, 0.72));
-    ctx.fillStyle = body;
+    ctx.fillStyle = color;
     ctx.fill();
-
-    // Rim
-    ctx.strokeStyle = hexAlpha('#ffffff', 0.22);
-    ctx.lineWidth = Math.max(1.5, r * 0.045);
+    ctx.strokeStyle = border;
+    ctx.lineWidth = Math.max(3, r * 0.085);
     ctx.stroke();
 
-    // Specular
-    ctx.beginPath();
-    ctx.ellipse(-r * 0.28, -r * 0.32, r * 0.28, r * 0.16, -0.5, 0, Math.PI * 2);
-    ctx.fillStyle = hexAlpha('#ffffff', 0.28);
-    ctx.fill();
-
-    // Inner pupil-ish core for character
-    ctx.beginPath();
-    ctx.arc(r * 0.12, r * 0.05, Math.max(2.5, r * 0.14), 0, Math.PI * 2);
-    ctx.fillStyle = hexAlpha('#071018', 0.22);
-    ctx.fill();
-
-    if (showName && r > 14) {
-      ctx.fillStyle = hexAlpha('#e8f4f8', 0.92);
-      ctx.font = `600 ${Math.max(11, Math.min(22, r * 0.42))}px Outfit, sans-serif`;
+    if (showName && r > 12) {
+      const nameSize = Math.max(11, Math.min(20, r * 0.38));
+      const massSize = Math.max(9, Math.min(14, r * 0.26));
       ctx.textAlign = 'center';
+      ctx.lineJoin = 'round';
+
+      ctx.font = `700 ${nameSize}px Outfit, system-ui, sans-serif`;
       ctx.textBaseline = 'middle';
-      ctx.lineWidth = Math.max(2, r * 0.06);
-      ctx.strokeStyle = hexAlpha('#071018', 0.45);
-      ctx.strokeText(cell.name, 0, 0);
-      ctx.fillText(cell.name, 0, 0);
+      ctx.lineWidth = Math.max(3, nameSize * 0.28);
+      ctx.strokeStyle = 'rgba(0,0,0,0.75)';
+      ctx.strokeText(cell.name, 0, -massSize * 0.35);
+      ctx.fillStyle = '#ffffff';
+      ctx.fillText(cell.name, 0, -massSize * 0.35);
+
+      ctx.font = `600 ${massSize}px Outfit, system-ui, sans-serif`;
+      ctx.lineWidth = Math.max(2.5, massSize * 0.26);
+      ctx.strokeText(String(Math.floor(cell.mass)), 0, nameSize * 0.55);
+      ctx.fillStyle = '#ffffff';
+      ctx.fillText(String(Math.floor(cell.mass)), 0, nameSize * 0.55);
     }
 
     ctx.restore();
   }
-}
-
-function hexAlpha(hex: string, a: number): string {
-  const { r, g, b } = parseHex(hex);
-  return `rgba(${r},${g},${b},${a})`;
-}
-
-function parseHex(hex: string): { r: number; g: number; b: number } {
-  const h = hex.replace('#', '');
-  return {
-    r: parseInt(h.slice(0, 2), 16),
-    g: parseInt(h.slice(2, 4), 16),
-    b: parseInt(h.slice(4, 6), 16),
-  };
-}
-
-function mixWhite(hex: string, t: number): string {
-  const { r, g, b } = parseHex(hex);
-  return `rgb(${Math.round(lerp(r, 255, t))},${Math.round(lerp(g, 255, t))},${Math.round(lerp(b, 255, t))})`;
-}
-
-function shade(hex: string, t: number): string {
-  const { r, g, b } = parseHex(hex);
-  return `rgb(${Math.round(r * t)},${Math.round(g * t)},${Math.round(b * t)})`;
 }

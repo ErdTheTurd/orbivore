@@ -1,8 +1,7 @@
-import '@fontsource/syne/700.css';
-import '@fontsource/syne/800.css';
 import '@fontsource/outfit/400.css';
 import '@fontsource/outfit/600.css';
 import '@fontsource/outfit/700.css';
+import '@fontsource/outfit/800.css';
 import './styles.css';
 
 import { Game } from './game';
@@ -31,6 +30,10 @@ function formatTime(sec: number): string {
   return `${m}:${s.toString().padStart(2, '0')}`;
 }
 
+function escapeHtml(s: string): string {
+  return s.replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]!);
+}
+
 function mount(): void {
   const app = document.querySelector<HTMLDivElement>('#app');
   if (!app) throw new Error('#app missing');
@@ -57,29 +60,28 @@ function mount(): void {
     </div>
     <section class="screen" id="menuScreen">
       <div class="screen-card">
-        <div class="orb-deco" aria-hidden="true"></div>
-        <div class="brand-glow"><h1 class="brand" aria-label="Orbivore">Orbivore</h1></div>
-        <p class="tagline">Squish. Swallow. Survive the bloom.</p>
+        <h1 class="brand" aria-label="Orbivore">Orbivore</h1>
+        <p class="tagline">Eat. Grow. Don't get eaten.</p>
         <div class="nick-row">
           <input id="nickInput" maxlength="16" placeholder="Nickname" autocomplete="off" spellcheck="false" />
           <button class="btn btn-primary" id="playBtn" type="button">Play</button>
         </div>
         <p class="hints">
-          Move with mouse · <kbd>Space</kbd> split · <kbd>W</kbd> eject<br />
-          On mobile: drag to steer · on-screen Split / Eject
+          Mouse to move · <kbd>Space</kbd> split · <kbd>W</kbd> eject<br />
+          Avoid green thorns · Mobile: drag + on-screen buttons
         </p>
       </div>
     </section>
     <section class="screen" id="deathScreen" hidden>
       <div class="screen-card">
         <h2 class="death-title">Absorbed</h2>
-        <p class="tagline">Your orb burst into the current. Try again?</p>
+        <p class="tagline">You got eaten. Try again?</p>
         <div class="stats">
           <div class="stat"><span class="label">Peak</span><span class="value" id="statPeak">0</span></div>
           <div class="stat"><span class="label">Kills</span><span class="value" id="statKills">0</span></div>
           <div class="stat"><span class="label">Time</span><span class="value" id="statTime">0:00</span></div>
         </div>
-        <div style="display:flex;gap:10px;justify-content:center;flex-wrap:wrap">
+        <div class="actions">
           <button class="btn btn-primary" id="respawnBtn" type="button">Respawn</button>
           <button class="btn btn-ghost" id="menuBtn" type="button">Menu</button>
         </div>
@@ -110,16 +112,14 @@ function mount(): void {
   nickInput.value = loadNick();
 
   const game = new Game(canvas);
-  const reduced = matchMedia('(prefers-reduced-motion: reduce)').matches;
-  game.setReducedMotion(reduced);
+  game.setReducedMotion(matchMedia('(prefers-reduced-motion: reduce)').matches);
 
-  const resize = () => {
-    game.renderer.resize(window.innerWidth, window.innerHeight);
-  };
+  const resize = () => game.renderer.resize(window.innerWidth, window.innerHeight);
   resize();
   window.addEventListener('resize', resize);
 
   game.controls.bindUi(splitBtn, ejectBtn, joyZone);
+  game.showMenuPreview();
 
   const showTouch = () => {
     const coarse = matchMedia('(pointer: coarse)').matches || 'ontouchstart' in window;
@@ -161,9 +161,6 @@ function mount(): void {
 
   const beginPlay = async () => {
     await unlockAudio();
-    // First interaction can unmute if user previously chose sound on,
-    // but default stays muted until they toggle — per spec muted until first interaction
-    // Spec: "muted until the first interaction" means audio context unlock; mute toggle separate.
     const name = nickInput.value.trim() || 'Orb';
     saveNick(name);
     menuScreen.hidden = true;
@@ -194,6 +191,7 @@ function mount(): void {
     hud.hidden = true;
     touchControls.classList.remove('visible');
     game.returnToMenu();
+    game.showMenuPreview();
   });
 
   muteBtn.addEventListener('click', async () => {
@@ -202,7 +200,6 @@ function mount(): void {
     syncMute();
   });
 
-  // Prevent scroll / gestures
   document.addEventListener(
     'touchmove',
     (e) => {
@@ -213,7 +210,6 @@ function mount(): void {
 
   game.beginLoop();
 
-  // Expose for headless playtesting
   (window as unknown as { __orbivore: unknown }).__orbivore = {
     game,
     beginPlay,
@@ -223,7 +219,6 @@ function mount(): void {
     getLeaderboard: () => game.world?.leaderboard(10) ?? [],
     split: () => game.controls.queueSplit(),
     forceEjectBurst: () => {
-      // Hold eject for a few samples via internal flag
       (game.controls as unknown as { ejectHeld: boolean }).ejectHeld = true;
       setTimeout(() => {
         (game.controls as unknown as { ejectHeld: boolean }).ejectHeld = false;
@@ -243,10 +238,6 @@ function mount(): void {
       game.world.cells = game.world.cells.filter((c) => !c.isPlayer);
     },
   };
-}
-
-function escapeHtml(s: string): string {
-  return s.replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]!);
 }
 
 mount();

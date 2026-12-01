@@ -82,6 +82,16 @@ export class Game {
     this.world = null;
   }
 
+  /** Live arena under the flat menu card (bots only). */
+  showMenuPreview(): void {
+    this.phase = 'menu';
+    this.controls.enabled = false;
+    this.world = World.createFresh(' ');
+    // Hide the placeholder player so the preview is just bots roaming
+    this.world.cells = this.world.cells.filter((c) => !c.isPlayer);
+    this.renderer.camera.snap(2600, 2600, 80, this.renderer.width || 1280, this.renderer.height || 720);
+  }
+
   beginLoop(): void {
     if (this.running) return;
     this.running = true;
@@ -149,23 +159,32 @@ export class Game {
       this.renderer.update(this.world, dt);
       this.renderer.draw(this.world);
       this.onHud?.();
+    } else if (this.phase === 'menu' && this.world) {
+      // Advance bots under the menu card
+      this.accum += dt;
+      let steps = 0;
+      while (this.accum >= TICK_DT && steps < 3) {
+        this.world.step({ dirX: 0, dirY: 0, split: false, eject: false });
+        this.accum -= TICK_DT;
+        steps++;
+      }
+      this.renderer.camera.follow(2600, 2600, 90, this.renderer.width, this.renderer.height);
+      this.renderer.update(this.world, dt);
+      this.renderer.draw(this.world);
     } else if (this.world) {
-      // Keep drawing frozen-ish world on death
       this.renderer.update(this.world, dt);
       this.renderer.draw(this.world);
       this.onHud?.();
     } else {
-      // Idle backdrop — empty-ish world preview? just clear via fake minimal draw
       const ctx = this.renderer.ctx;
       ctx.setTransform(this.renderer.dpr, 0, 0, this.renderer.dpr, 0, 0);
-      this.renderer.background.update(dt);
       this.renderer.background.draw(
         ctx,
-        this.renderer.camera.x || 2600,
-        this.renderer.camera.y || 2600,
+        2600,
+        2600,
         this.renderer.width,
         this.renderer.height,
-        0.55,
+        0.5,
       );
     }
   }
@@ -175,33 +194,36 @@ export class Game {
       switch (e.type) {
         case 'eatFood':
           this.sfx.gulp();
-          this.renderer.particles.spawnGulp(e.eaterX, e.eaterY, '#b8fff6', e.eaterRadius);
-          this.renderer.jelly.impulse(e.eaterId, 0.55);
+          this.renderer.particles.spawnGulp(e.eaterX, e.eaterY, '#444444', e.eaterRadius);
+          this.renderer.jelly.impulse(e.eaterId, 0.35);
           break;
         case 'eat':
           this.sfx.eat();
-          this.renderer.particles.spawnBurst(e.x, e.y, 0, 34, 300);
-          this.renderer.jelly.impulse(e.eaterId, 0.95);
+          this.renderer.particles.spawnBurst(e.x, e.y, 0, 10, 160);
+          this.renderer.jelly.impulse(e.eaterId, 0.55);
           break;
         case 'split':
           this.sfx.split();
-          this.renderer.jelly.impulse(e.parentId, 0.5);
-          this.renderer.jelly.impulse(e.childId, 0.5);
+          this.renderer.jelly.impulse(e.parentId, 0.35);
+          this.renderer.jelly.impulse(e.childId, 0.35);
           break;
         case 'eject':
           this.sfx.eject();
-          this.renderer.particles.spawnEjectTrail(e.x, e.y, '#ff9a6b');
           break;
         case 'merge':
           this.sfx.merge();
-          this.renderer.jelly.impulse(e.aId, 0.35);
+          this.renderer.jelly.impulse(e.aId, 0.25);
+          break;
+        case 'virusPop':
+          this.sfx.split();
+          this.renderer.particles.spawnBurst(e.x, e.y, 0, 12, 180);
           break;
         case 'death':
           if (this.world?.playerOwner()?.id === e.ownerId) {
             this.sfx.death();
-            this.renderer.particles.spawnBurst(e.x, e.y, 4, 48, 340);
+            this.renderer.particles.spawnBurst(e.x, e.y, 4, 14, 200);
           } else {
-            this.renderer.particles.spawnBurst(e.x, e.y, 2, 18, 200);
+            this.renderer.particles.spawnBurst(e.x, e.y, 2, 8, 140);
           }
           break;
       }

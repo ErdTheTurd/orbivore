@@ -81,28 +81,44 @@ async function runDesktop() {
   log.push(`afterEat mass=${afterEat.mass.toFixed(1)} display=${afterEat.displayMass.toFixed(1)} particles=${afterEat.particleAlive} fps=${afterEat.fps.toFixed(1)}`);
   await page.screenshot({ path: path.join(OUT, 'orbivore-eating.png') });
 
-  // Inject food on player to guarantee gulp FX snapshot
+  // Real eat: drop food under the player, then watch for eat FX produced by the sim
+  const eatFx = await page.evaluate(
+    () =>
+      new Promise((resolve) => {
+        const w = window.__orbivore.game.world;
+        const cell = w.playerCells()[0];
+        const pool = window.__orbivore.game.renderer.particles.pool;
+        const injected = [];
+        for (let i = 0; i < 12; i++) {
+          const id = w.nextId++;
+          injected.push(id);
+          w.food.push({ id, x: cell.x, y: cell.y, mass: 1.3, hue: 170, alive: true });
+        }
+        let peak = 0;
+        const started = performance.now();
+        const sample = () => {
+          const alive = pool.filter((p) => p.alive && (p.kind === 'pop' || p.kind === 'ring')).length;
+          peak = Math.max(peak, alive);
+          if (performance.now() - started < 800) {
+            requestAnimationFrame(sample);
+          } else {
+            const ids = new Set(injected);
+            const eaten = injected.length - w.food.filter((f) => ids.has(f.id)).length;
+            resolve({ eaten, peak: eaten > 0 ? peak : 0 });
+          }
+        };
+        requestAnimationFrame(sample);
+      }),
+  );
+  const gulpParticles = eatFx.peak;
+  log.push(`eatFood=${eatFx.eaten} gulpParticles=${gulpParticles}`);
+
+  // Screenshot-only pop; not used for the eat check
   await page.evaluate(() => {
     const cell = window.__orbivore.game.world.playerCells()[0];
-    for (let i = 0; i < 12; i++) {
-      window.__orbivore.game.world.food.push({
-        id: window.__orbivore.game.world.nextId++,
-        x: cell.x,
-        y: cell.y,
-        mass: 1.3,
-        hue: 170,
-        alive: true,
-      });
-    }
+    window.__orbivore.game.renderer.particles.spawnGulp(cell.x, cell.y, '#444444', 20);
   });
-  await sleep(250);
   await page.screenshot({ path: path.join(OUT, 'orbivore-gulp-fx.png') });
-  const gulpParticles = await page.evaluate(() => {
-    const pool = window.__orbivore.game.renderer.particles;
-    const arr = pool.pool;
-    return arr ? arr.filter((p) => p.alive && (p.kind === 'gulp' || p.kind === 'ring')).length : -1;
-  });
-  log.push(`gulpParticles=${gulpParticles}`);
 
   // Eject — should work from startMass 18 now
   await page.evaluate(() => {

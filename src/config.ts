@@ -20,13 +20,24 @@ export const PLAYER = {
   minMass: 12,
   maxCells: 8,
   splitMinMass: 36,
-  /** Low enough that early-game W / Eject actually works */
   ejectMinMass: 16,
   ejectMass: 5.5,
   ejectSpeed: 740,
   splitSpeed: 820,
   mergeCooldown: 9.5,
   viewBase: 920,
+} as const;
+
+export const VIRUS = {
+  count: 22,
+  /** Base mass / size of a thorn bush */
+  mass: 100,
+  /** Cells larger than this (by mass) pop when they hit a virus */
+  popMinMass: 55,
+  /** How many pieces a popped cell splits into */
+  popPieces: 8,
+  color: '#3cb85c',
+  border: '#1a6b36',
 } as const;
 
 export const PHYSICS = {
@@ -40,31 +51,30 @@ export const PHYSICS = {
   ejectDecay: 0.982,
   splitDecay: 0.965,
   botCount: 32,
-  /** Minimum visual radius for ejectiles (world units) */
-  ejectVisualMinRadius: 9,
+  ejectVisualMinRadius: 7,
 } as const;
 
 export const COLORS = {
-  bgDeep: '#071018',
-  bgMid: '#0e2433',
-  accent: '#26d0ce',
-  accentHot: '#ff7a59',
-  accentGold: '#f0c75e',
-  ink: '#e8f4f8',
-  mute: '#7a98a8',
-  danger: '#ff5e78',
-  safe: '#5ee0a0',
+  arena: '#f4f4f2',
+  grid: 'rgba(0, 0, 0, 0.06)',
+  border: 'rgba(0, 0, 0, 0.18)',
+  ink: '#1a1a1a',
+  mute: '#666666',
+  panel: 'rgba(30, 30, 30, 0.72)',
+  accent: '#2b6cb0',
+  danger: '#c53030',
 } as const;
 
+/** Flat, bright original palette — not agar's skin set. */
 export const CELL_PALETTE = [
-  '#26d0ce',
-  '#5ec8ff',
-  '#7ae0b0',
-  '#f0c75e',
-  '#ff9a6b',
-  '#c48bff',
-  '#ff7a9a',
-  '#8ad4ff',
-  '#6ee7c5',
-  '#ffd27a',
+  '#e85d4c',
+  '#3b82f6',
+  '#22a06b',
+  '#d97706',
+  '#7c3aed',
+  '#db2777',
+  '#0891b2',
+  '#65a30d',
+  '#ea580c',
+  '#4f46e5',
 ] as const;

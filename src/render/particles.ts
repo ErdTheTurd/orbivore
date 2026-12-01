@@ -1,4 +1,4 @@
-import { CELL_PALETTE } from '../config';
+/** Tiny crisp pop on eat — no sparkle storms. */
 
 export interface Particle {
   alive: boolean;
@@ -10,10 +10,10 @@ export interface Particle {
   maxLife: number;
   size: number;
   color: string;
-  kind: 'spark' | 'gulp' | 'burst' | 'ring';
+  kind: 'pop' | 'ring';
 }
 
-const POOL_SIZE = 1200;
+const POOL_SIZE = 400;
 
 export class ParticlePool {
   private pool: Particle[] = [];
@@ -30,8 +30,8 @@ export class ParticlePool {
         life: 0,
         maxLife: 1,
         size: 2,
-        color: '#fff',
-        kind: 'spark',
+        color: '#333',
+        kind: 'pop',
       });
     }
   }
@@ -41,53 +41,18 @@ export class ParticlePool {
   }
 
   private alloc(): Particle | null {
-    for (const p of this.pool) {
-      if (!p.alive) return p;
-    }
+    for (const p of this.pool) if (!p.alive) return p;
     return null;
   }
 
-  spawnBurst(x: number, y: number, colorIdx: number, count = 24, speed = 220): void {
-    if (this.reducedMotion) count = Math.min(count, 6);
-    const color = CELL_PALETTE[colorIdx % CELL_PALETTE.length] ?? '#26d0ce';
-    for (let i = 0; i < count; i++) {
-      const p = this.alloc();
-      if (!p) break;
-      const a = (Math.PI * 2 * i) / count + Math.random() * 0.4;
-      const s = speed * (0.35 + Math.random() * 0.9);
-      p.alive = true;
-      p.x = x;
-      p.y = y;
-      p.vx = Math.cos(a) * s;
-      p.vy = Math.sin(a) * s;
-      p.life = 0;
-      p.maxLife = 0.45 + Math.random() * 0.55;
-      p.size = 3 + Math.random() * 7;
-      p.color = color;
-      p.kind = 'burst';
-    }
+  /** Kept for API compat — maps to a small pop. */
+  spawnBurst(x: number, y: number, _colorIdx: number, count = 8, speed = 140): void {
+    this.spawnPop(x, y, '#555555', count, speed);
   }
 
-  /** Juicy pellet gulp — ring + sparks around the eater rim so it reads over the cell. */
   spawnGulp(x: number, y: number, color: string, radius = 18): void {
-    const n = this.reducedMotion ? 6 : 18;
-    const rim = Math.max(10, radius * 0.85);
-    for (let i = 0; i < n; i++) {
-      const p = this.alloc();
-      if (!p) break;
-      const a = (Math.PI * 2 * i) / n + Math.random() * 0.35;
-      const s = 90 + Math.random() * 180;
-      p.alive = true;
-      p.x = x + Math.cos(a) * rim * 0.55;
-      p.y = y + Math.sin(a) * rim * 0.55;
-      p.vx = Math.cos(a) * s;
-      p.vy = Math.sin(a) * s;
-      p.life = 0;
-      p.maxLife = 0.38 + Math.random() * 0.28;
-      p.size = 4 + Math.random() * 7;
-      p.color = color;
-      p.kind = 'gulp';
-    }
+    const n = this.reducedMotion ? 3 : 7;
+    this.spawnPop(x, y, color, n, 90 + radius * 1.2);
     const ring = this.alloc();
     if (ring) {
       ring.alive = true;
@@ -96,29 +61,33 @@ export class ParticlePool {
       ring.vx = 0;
       ring.vy = 0;
       ring.life = 0;
-      ring.maxLife = 0.42;
-      ring.size = rim * 0.7;
+      ring.maxLife = 0.18;
+      ring.size = Math.max(6, radius * 0.45);
       ring.color = color;
       ring.kind = 'ring';
     }
   }
 
-  spawnEjectTrail(x: number, y: number, color: string): void {
-    const n = this.reducedMotion ? 3 : 8;
-    for (let i = 0; i < n; i++) {
+  spawnEjectTrail(_x: number, _y: number, _color: string): void {
+    /* flat ejectiles need no glitter trail */
+  }
+
+  private spawnPop(x: number, y: number, color: string, count: number, speed: number): void {
+    for (let i = 0; i < count; i++) {
       const p = this.alloc();
       if (!p) break;
-      const a = Math.random() * Math.PI * 2;
+      const a = (Math.PI * 2 * i) / count + Math.random() * 0.2;
+      const s = speed * (0.4 + Math.random() * 0.5);
       p.alive = true;
       p.x = x;
       p.y = y;
-      p.vx = Math.cos(a) * (20 + Math.random() * 60);
-      p.vy = Math.sin(a) * (20 + Math.random() * 60);
+      p.vx = Math.cos(a) * s;
+      p.vy = Math.sin(a) * s;
       p.life = 0;
-      p.maxLife = 0.22 + Math.random() * 0.2;
-      p.size = 3 + Math.random() * 5;
+      p.maxLife = 0.16 + Math.random() * 0.1;
+      p.size = 2 + Math.random() * 2.5;
       p.color = color;
-      p.kind = 'spark';
+      p.kind = 'pop';
     }
   }
 
@@ -132,9 +101,8 @@ export class ParticlePool {
       }
       p.x += p.vx * dt;
       p.y += p.vy * dt;
-      p.vx *= 0.94;
-      p.vy *= 0.94;
-      if (p.kind === 'burst') p.vy += 30 * dt;
+      p.vx *= 0.9;
+      p.vy *= 0.9;
     }
   }
 
@@ -142,18 +110,17 @@ export class ParticlePool {
     for (const p of this.pool) {
       if (!p.alive) continue;
       const t = p.life / p.maxLife;
-      const alpha = 1 - t;
-      ctx.globalAlpha = alpha;
+      ctx.globalAlpha = 1 - t;
       if (p.kind === 'ring') {
         ctx.strokeStyle = p.color;
-        ctx.lineWidth = 3.5;
+        ctx.lineWidth = 2;
         ctx.beginPath();
-        ctx.arc(p.x, p.y, p.size + t * 42, 0, Math.PI * 2);
+        ctx.arc(p.x, p.y, p.size + t * 16, 0, Math.PI * 2);
         ctx.stroke();
       } else {
         ctx.fillStyle = p.color;
         ctx.beginPath();
-        ctx.arc(p.x, p.y, p.size * (1 - t * 0.35), 0, Math.PI * 2);
+        ctx.arc(p.x, p.y, p.size * (1 - t * 0.5), 0, Math.PI * 2);
         ctx.fill();
       }
     }
