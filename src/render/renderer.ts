@@ -1,8 +1,10 @@
-import { CELL_PALETTE, FONT_STACK, PAPER, PHYSICS, VIRUS } from '../config';
+import { ARROWS, CELL_PALETTE, FONT_STACK, PAPER, PHYSICS, TEAM, VIRUS } from '../config';
 import { lerp } from '../math';
-import type { EjectileState } from '../sim/types';
+import { splitBotLabel } from '../sim/names';
+import type { BeaconState, EjectileState } from '../sim/types';
 import type { World } from '../sim/world';
 import { massToRadius } from '../sim/world';
+import { ownerBeacons } from '../net/protocol';
 import { Background } from './background';
 import { Camera } from './camera';
 import { JellySystem } from './jelly';
@@ -11,6 +13,21 @@ import { PelletSprites, pelletHueIndex, PELLET_VARIANTS } from './pellets';
 import { handTable, traceHand } from './hand';
 import { ParticlePool } from './particles';
 import { SwallowSystem, type SwallowSpawn } from './swallow';
+
+/** Public snapshot of a drawn off-screen arrow (for tests / HUD hooks). */
+export interface OffscreenArrowInfo {
+  ownerId: number;
+  name: string;
+  isBot: boolean;
+  dangerous: boolean;
+  /** Screen-space tip of the arrow. */
+  sx: number;
+  sy: number;
+  /** Unit vector from view center toward the target. */
+  dirX: number;
+  dirY: number;
+  alpha: number;
+}
 
 interface MergeGhost {
   sx: number;
@@ -27,6 +44,25 @@ interface MergeGhost {
 }
 
 const FRAME_SAMPLES = 120;
+
+interface ArrowAnim {
+  ownerId: number;
+  sx: number;
+  sy: number;
+  alpha: number;
+  ang: number;
+  color: string;
+  dangerous: boolean;
+  isBot: boolean;
+  name: string;
+  size: number;
+  targetSx: number;
+  targetSy: number;
+  targetAlpha: number;
+  targetAng: number;
+  dirX: number;
+  dirY: number;
+}
 
 export class Renderer {
   readonly canvas: HTMLCanvasElement;
@@ -51,6 +87,10 @@ export class Renderer {
   private alpha = 1;
   private reducedMotion = false;
   private mergeGhosts: MergeGhost[] = [];
+  private arrows = new Map<number, ArrowAnim>();
+  private arrowPulseT = 0;
+  /** Last drawn arrow infos (for tests). */
+  private lastArrows: OffscreenArrowInfo[] = [];
 
   constructor(canvas: HTMLCanvasElement) {
     this.canvas = canvas;
@@ -308,7 +348,13 @@ export class Renderer {
     this.drawMergeGhosts(ctx);
     this.particles.draw(ctx);
     this.drawEdgeHints(world, left, right, top, bottom);
+    this.drawOffscreenArrows(world);
     this.drawMinimap(world);
+  }
+
+  /** Test / HUD hook: arrows currently targeting off-screen owners. */
+  getOffscreenArrows(): OffscreenArrowInfo[] {
+    return this.lastArrows.map((a) => ({ ...a }));
   }
 
   private drawProtectRing(
@@ -547,6 +593,239 @@ export class Renderer {
       this.height,
     );
   }
+
+  /**
+   * Hand-drawn edge arrows toward off-screen cells. Uses low-rate beacons when
+   * present (online), otherwise aggregates living cells (solo / fresh frames).
+   */
+  private drawOffscreenArrows(world: World): void {
+    const dt = Math.min(0.05, Math.max(0.001, this.frameDt));
+    this.arrowPulseT += dt;
+    const localId = world.localOwnerId;
+    const local = world.playerCentroid();
+    const localMass = local?.mass ?? PLAYER_START_FALLBACK;
+    const zoom = this.camera.zoom || 1;
+    const halfW = this.width / zoom / 2;
+    const halfH = this.height / zoom / 2;
+    const margin = 36 / zoom;
+
+    const beacons = this.collectBeacons(world, localId);
+    const scored: {
+      ownerId: number;
+      x: number;
+      y: number;
+      mass: number;
+      dist: number;
+      name: string;
+      color: string;
+      isBot: boolean;
+      dangerous: boolean;
+    }[] = [];
+
+    for (const b of beacons) {
+      if (b.ownerId === localId) continue;
+      const onScreen =
+        b.x >= this.camera.x - halfW - margin &&
+        b.x <= this.camera.x + halfW + margin &&
+        b.y >= this.camera.y - halfH - margin &&
+        b.y <= this.camera.y + halfH + margin;
+      if (onScreen) continue;
+      const owner = world.owners.find((o) => o.id === b.ownerId);
+      const isBot = !(owner?.isPlayer ?? false);
+      const colorIdx =
+        world.mode === 'teams' && owner?.team != null
+          ? owner.team === TEAM.blue
+            ? TEAM.blue
+            : TEAM.red
+          : (owner?.color ?? 0);
+      const color = CELL_PALETTE[colorIdx % CELL_PALETTE.length] ?? CELL_PALETTE[0]!;
+      const dist = Math.hypot(b.x - this.camera.x, b.y - this.camera.y);
+      const dangerous = b.mass > localMass * PHYSICS.eatRatio;
+      scored.push({
+        ownerId: b.ownerId,
+        x: b.x,
+        y: b.y,
+        mass: b.mass,
+        dist,
+        name: owner?.name ?? 'Orb',
+        color,
+        isBot,
+        dangerous,
+      });
+    }
+    // Nearest first; humans win tiny distance ties so a far player isn't buried under bots.
+    scored.sort((a, b) => a.dist - b.dist || Number(a.isBot) - Number(b.isBot));
+    const keep = scored.slice(0, ARROWS.max);
+    const keepIds = new Set(keep.map((k) => k.ownerId));
+
+    const pad = ARROWS.pad;
+    const easeK = this.reducedMotion ? 1 : 1 - Math.exp(-ARROWS.ease * dt);
+    const fadeK = this.reducedMotion ? 1 : 1 - Math.exp(-ARROWS.fade * dt);
+
+    for (const t of keep) {
+      const rawSx = (t.x - this.camera.x) * zoom + this.width / 2;
+      const rawSy = (t.y - this.camera.y) * zoom + this.height / 2;
+      const edge = projectToEdge(rawSx, rawSy, this.width, this.height, pad);
+      const ang = Math.atan2(rawSy - this.height / 2, rawSx - this.width / 2);
+      const distAlpha = clamp01(1.15 - t.dist / 5200);
+      const size = 9 + Math.min(10, Math.sqrt(t.mass) * 0.55);
+      let anim = this.arrows.get(t.ownerId);
+      if (!anim) {
+        anim = {
+          ownerId: t.ownerId,
+          sx: edge.x,
+          sy: edge.y,
+          alpha: 0,
+          ang,
+          color: t.color,
+          dangerous: t.dangerous,
+          isBot: t.isBot,
+          name: t.name,
+          size,
+          targetSx: edge.x,
+          targetSy: edge.y,
+          targetAlpha: 0,
+          targetAng: ang,
+          dirX: Math.cos(ang),
+          dirY: Math.sin(ang),
+        };
+        this.arrows.set(t.ownerId, anim);
+      }
+      anim.targetSx = edge.x;
+      anim.targetSy = edge.y;
+      anim.targetAng = ang;
+      anim.targetAlpha = (t.isBot ? ARROWS.botAlpha : 1) * (0.45 + 0.55 * distAlpha);
+      anim.color = t.color;
+      anim.dangerous = t.dangerous;
+      anim.isBot = t.isBot;
+      anim.name = t.name;
+      anim.size = size;
+      anim.dirX = Math.cos(ang);
+      anim.dirY = Math.sin(ang);
+    }
+
+    for (const [id, anim] of this.arrows) {
+      if (!keepIds.has(id)) anim.targetAlpha = 0;
+      anim.sx += (anim.targetSx - anim.sx) * easeK;
+      anim.sy += (anim.targetSy - anim.sy) * easeK;
+      anim.ang = lerpAngle(anim.ang, anim.targetAng, easeK);
+      anim.alpha += (anim.targetAlpha - anim.alpha) * fadeK;
+      anim.dirX = Math.cos(anim.ang);
+      anim.dirY = Math.sin(anim.ang);
+      if (anim.alpha < 0.02 && anim.targetAlpha <= 0) this.arrows.delete(id);
+    }
+
+    const ctx = this.ctx;
+    ctx.save();
+    ctx.setTransform(this.dpr, 0, 0, this.dpr, 0, 0);
+    const infos: OffscreenArrowInfo[] = [];
+    for (const anim of this.arrows.values()) {
+      if (anim.alpha < 0.03) continue;
+      this.strokeArrow(ctx, anim);
+      infos.push({
+        ownerId: anim.ownerId,
+        name: anim.name,
+        isBot: anim.isBot,
+        dangerous: anim.dangerous,
+        sx: anim.sx,
+        sy: anim.sy,
+        dirX: anim.dirX,
+        dirY: anim.dirY,
+        alpha: anim.alpha,
+      });
+    }
+    this.lastArrows = infos;
+    ctx.restore();
+  }
+
+  private collectBeacons(world: World, localId: number): BeaconState[] {
+    if (world.beacons.length) return world.beacons.filter((b) => b.ownerId !== localId);
+    return ownerBeacons(world).filter((b) => b.ownerId !== localId);
+  }
+
+  private strokeArrow(ctx: CanvasRenderingContext2D, anim: ArrowAnim): void {
+    const pulse =
+      anim.dangerous && !this.reducedMotion
+        ? 0.85 + 0.15 * Math.sin(this.arrowPulseT * 5.5)
+        : 1;
+    const s = anim.size * pulse;
+    const tipX = anim.sx;
+    const tipY = anim.sy;
+    // Tip points outward (toward the off-screen target).
+    const ux = anim.dirX;
+    const uy = anim.dirY;
+    const px = -uy;
+    const py = ux;
+    const back = s * 1.35;
+    const spread = s * 0.72;
+    // Slight hand wobble on the flanks so it isn't a perfect triangle.
+    const wob = this.reducedMotion ? 0 : Math.sin(anim.ownerId * 1.7 + tipX * 0.02) * 1.1;
+    const bx = tipX - ux * back;
+    const by = tipY - uy * back;
+    const lx = bx + px * spread + ux * wob * 0.2;
+    const ly = by + py * spread + uy * wob * 0.2;
+    const rx = bx - px * spread - ux * wob * 0.2;
+    const ry = by - py * spread - uy * wob * 0.2;
+
+    ctx.save();
+    ctx.globalAlpha = anim.alpha;
+    ctx.beginPath();
+    ctx.moveTo(tipX, tipY);
+    ctx.lineTo(lx, ly);
+    ctx.lineTo(bx + ux * s * 0.25, by + uy * s * 0.25);
+    ctx.lineTo(rx, ry);
+    ctx.closePath();
+    ctx.fillStyle = anim.color;
+    ctx.fill();
+    ctx.lineJoin = 'round';
+    ctx.lineCap = 'round';
+    ctx.lineWidth = anim.dangerous ? 2.6 : 2.1;
+    ctx.strokeStyle = anim.dangerous ? PAPER.danger : PAPER.ink;
+    ctx.stroke();
+
+    if (ARROWS.showNames && anim.size >= 12 && anim.alpha > 0.35) {
+      const label = splitBotLabel(anim.name).base.slice(0, 10);
+      ctx.font = `600 11px ${FONT_STACK}`;
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      const nx = tipX - ux * (back + 11);
+      const ny = tipY - uy * (back + 11);
+      ctx.lineWidth = 3;
+      ctx.strokeStyle = PAPER.card;
+      ctx.strokeText(label, nx, ny);
+      ctx.fillStyle = PAPER.ink;
+      ctx.globalAlpha = anim.alpha * (anim.isBot ? 0.65 : 0.85);
+      ctx.fillText(label, nx, ny);
+    }
+    ctx.restore();
+  }
+}
+
+const PLAYER_START_FALLBACK = 18;
+
+/** Project a screen point onto the padded view rectangle edge (from center). */
+function projectToEdge(
+  sx: number,
+  sy: number,
+  w: number,
+  h: number,
+  pad: number,
+): { x: number; y: number } {
+  const cx = w * 0.5;
+  const cy = h * 0.5;
+  const dx = sx - cx;
+  const dy = sy - cy;
+  const hw = Math.max(1, cx - pad);
+  const hh = Math.max(1, cy - pad);
+  const scale = 1 / Math.max(Math.abs(dx) / hw, Math.abs(dy) / hh, 1e-6);
+  return { x: cx + dx * scale, y: cy + dy * scale };
+}
+
+function lerpAngle(a: number, b: number, t: number): number {
+  let d = b - a;
+  while (d > Math.PI) d -= Math.PI * 2;
+  while (d < -Math.PI) d += Math.PI * 2;
+  return a + d * t;
 }
 
 function clamp01(n: number): number {

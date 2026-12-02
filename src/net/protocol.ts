@@ -1,5 +1,6 @@
 import type { World } from '../sim/world';
 import type {
+  BeaconState,
   BotPersonality,
   CellState,
   EjectileState,
@@ -29,6 +30,8 @@ export type FoodTuple = [id: number, x: number, y: number, mass: number, hue: nu
 export type EjectTuple = [id: number, x: number, y: number, vx: number, vy: number, mass: number, color: number];
 export type VirusTuple = [id: number, x: number, y: number, mass: number];
 export type HotspotTuple = [id: number, x: number, y: number, radius: number];
+/** Owner centroid for off-screen arrows — coarse position, whole-mass. */
+export type BeaconTuple = [ownerId: number, x: number, y: number, mass: number];
 export type RosterTuple = [
   ownerId: number,
   sid: string,
@@ -78,6 +81,8 @@ export interface SnapshotMsg {
   full?: { f: FoodTuple[]; v: VirusTuple[] };
   /** Slow-drifting pellet hotspots (tiny; sent every snap). */
   hs?: HotspotTuple[];
+  /** Low-rate owner centroids for off-screen arrows (~2–4 Hz). */
+  fb?: BeaconTuple[];
 }
 
 export interface InputMsg {
@@ -128,6 +133,8 @@ export function personalityFromCode(code: number): BotPersonality | null {
 
 const q1 = (v: number): number => Math.round(v * 10) / 10;
 const q2 = (v: number): number => Math.round(v * 100) / 100;
+/** Beacon positions are quantized to 1 world unit — plenty for edge arrows. */
+const q0 = (v: number): number => Math.round(v);
 
 export function cellTuple(c: CellState): CellTuple {
   return [
@@ -157,6 +164,31 @@ export function virusTuple(v: VirusState): VirusTuple {
 
 export function hotspotTuple(h: HotspotState): HotspotTuple {
   return [h.id, q1(h.x), q1(h.y), q1(h.radius)];
+}
+
+export function beaconTuple(b: BeaconState): BeaconTuple {
+  return [b.ownerId, q0(b.x), q0(b.y), q0(b.mass)];
+}
+
+/** One mass-weighted centroid per living owner — cheap arrow targets. */
+export function ownerBeacons(world: World): BeaconState[] {
+  const byOwner = new Map<number, { x: number; y: number; m: number }>();
+  for (const c of world.cells) {
+    const cur = byOwner.get(c.ownerId);
+    if (cur) {
+      cur.x += c.x * c.mass;
+      cur.y += c.y * c.mass;
+      cur.m += c.mass;
+    } else {
+      byOwner.set(c.ownerId, { x: c.x * c.mass, y: c.y * c.mass, m: c.mass });
+    }
+  }
+  const out: BeaconState[] = [];
+  for (const [ownerId, v] of byOwner) {
+    if (v.m <= 0) continue;
+    out.push({ ownerId, x: v.x / v.m, y: v.y / v.m, mass: v.m });
+  }
+  return out;
 }
 
 export function rosterFor(world: World, sidOf: (ownerId: number) => string): RosterTuple[] {

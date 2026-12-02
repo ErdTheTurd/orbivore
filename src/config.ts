@@ -142,6 +142,22 @@ export const NET_AOI = {
   reach: 1.25,
 } as const;
 
+/** Off-screen player arrows (edge indicators). */
+export const ARROWS = {
+  /** Max arrows drawn at once (nearest first). */
+  max: 8,
+  /** Screen-edge padding for the arrow tip. */
+  pad: 22,
+  /** Ease rate toward the clamped edge position (1/s). */
+  ease: 14,
+  /** Fade rate for appear / disappear (1/s). */
+  fade: 10,
+  /** Bots render a bit quieter than humans. */
+  botAlpha: 0.72,
+  /** Show a tiny name when the arrow is large enough. */
+  showNames: true,
+} as const;
+
 /** Display face for canvas labels and UI; loaded from self-hosted Baloo 2 (SIL OFL). */
 export const FONT_STACK = '"Baloo 2", system-ui, sans-serif';
 

@@ -16,6 +16,7 @@ import { clamp, dist2, len } from '../math';
 import { randomBotName, randomPersonality, sanitizePlayerName } from './names';
 import { Rng } from './rng';
 import type {
+  BeaconState,
   BotPersonality,
   CellState,
   EjectileState,
@@ -67,6 +68,8 @@ export class World {
   ejectiles: EjectileState[] = [];
   viruses: VirusState[] = [];
   hotspots: HotspotState[] = [];
+  /** Display-only owner centroids for off-screen arrows (solo fills locally; online from snaps). */
+  beacons: BeaconState[] = [];
   owners: OwnerState[] = [];
   foodDebt = 0;
   private densityGrid: Uint32Array | null = null;

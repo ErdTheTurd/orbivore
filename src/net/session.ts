@@ -16,11 +16,13 @@ import {
 } from './config';
 import { RemoteMirror } from './mirror';
 import {
+  beaconTuple,
   cellTuple,
   ejectTuple,
   eventTuples,
   foodTuple,
   hotspotTuple,
+  ownerBeacons,
   rosterFor,
   virusTuple,
   type ActionKind,
@@ -107,6 +109,7 @@ export class OnlineSession {
   private humanFocus = new Map<number, HumanFocus>();
   private forceFull = true;
   private lastFullAt = 0;
+  private snapCount = 0;
   private lastSent = { dx: 0, dy: 0, at: 0 };
 
   matchPhase: MatchPhase | 'unknown' = 'unknown';
@@ -485,6 +488,7 @@ export class OnlineSession {
       for (const id of this.knownFood) if (!visibleIds.has(id)) fr.push(id);
     }
 
+    this.snapCount += 1;
     const msg: SnapshotMsg = {
       t: world.tick,
       h: this.sid,
@@ -498,6 +502,10 @@ export class OnlineSession {
       ev: this.pendingEvents,
       hs: world.hotspots.map(hotspotTuple),
     };
+    // Low-rate owner centroids so off-screen arrows stay accurate without bloating every snap.
+    if (full || this.snapCount % NET.beaconEvery === 0) {
+      msg.fb = ownerBeacons(world).map(beaconTuple);
+    }
     if (full) {
       msg.full = { f: visible.map(foodTuple), v: world.viruses.map(virusTuple) };
       this.lastFullAt = now;

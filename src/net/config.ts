@@ -37,6 +37,11 @@ export const NET = {
   inputHeartbeatMs: 250,
   /** Host drops a remote direction that has not been refreshed for this long. */
   inputStaleMs: 1500,
+  /**
+   * Owner-centroid beacons for off-screen arrows, attached every N snapshots
+   * (~15 Hz / 4 ≈ 3.75 Hz). Coarse quantization keeps the payload tiny.
+   */
+  beaconEvery: 4,
 } as const;
 
 /** Bots make room for humans: a lone player sees the full field, a full room only a few bots. */

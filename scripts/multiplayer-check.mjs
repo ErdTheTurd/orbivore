@@ -880,6 +880,111 @@ async function main() {
     }
   }
 
+  // Off-screen arrows: a second client parked far away should produce an edge arrow
+  // on the host view that points the right way.
+  {
+    const alpha = await openToLobby(browser, 'ArrowHost');
+    const bravo = await openToLobby(browser, 'ArrowGuest');
+    try {
+      await waitFor(async () => {
+        const snaps = await Promise.all([lobbySnap(alpha), lobbySnap(bravo)]);
+        return snaps.every((s) => s.lobby && s.lobby.players.length >= 2);
+      }, 12000);
+      await startMatchFromLobby(alpha);
+      await waitFor(async () => {
+        const snaps = await Promise.all([snap(alpha), snap(bravo)]);
+        return snaps.every((s) => s.phase === 'playing');
+      }, 15000);
+      await sleep(600);
+      const hostPage = (await alpha.page.evaluate(() => !!window.__orbivore.game.roomInfo()?.hosting))
+        ? alpha.page
+        : bravo.page;
+      const guestPage = hostPage === alpha.page ? bravo.page : alpha.page;
+
+      // Park host mid-map; put the guest just off the right edge (closer than most bots).
+      // Sweep other cells far away so the guest arrow isn't crowded out of the top-8.
+      const placed = await hostPage.evaluate(() => {
+        const w = window.__orbivore.game.world;
+        const me =
+          w.owners.find((o) => o.isPlayer && o.id === w.localOwnerId) ||
+          w.owners.find((o) => o.isPlayer);
+        const other = w.owners.find((o) => o.isPlayer && o.id !== me.id);
+        const cell = w.cells.find((c) => c.ownerId === me.id);
+        cell.x = 3200;
+        cell.y = 4100;
+        cell.vx = 0;
+        cell.vy = 0;
+        cell.spawnProtect = 99;
+        let guestId = other?.id ?? -1;
+        for (const c of w.cells) {
+          if (c.ownerId === me.id) continue;
+          if (other && c.ownerId === other.id) {
+            c.x = 4600;
+            c.y = 4100;
+            c.vx = 0;
+            c.vy = 0;
+            c.spawnProtect = 99;
+          } else {
+            c.x = 200;
+            c.y = 200;
+            c.vx = 0;
+            c.vy = 0;
+          }
+        }
+        window.__orbivore.game.renderer.camera.snap(cell.x, cell.y, cell.mass, 1280, 720);
+        window.__orbivore.forceSnapshot?.();
+        return { guestId, guestName: other?.name ?? null, hostX: cell.x };
+      });
+      await sleep(700);
+      for (let i = 0; i < 10; i++) {
+        await hostPage.evaluate(() => {
+          const g = window.__orbivore.game;
+          g.renderer.update(g.world, 1 / 30);
+          g.renderer.draw(g.world);
+        });
+        await sleep(32);
+      }
+      const arrow = await hostPage.evaluate((guestId) => {
+        const arrows = window.__orbivore.getOffscreenArrows?.() ?? [];
+        const guest =
+          arrows.find((a) => a.ownerId === guestId) ||
+          arrows.find((a) => /ArrowGuest/i.test(a.name)) ||
+          arrows.find((a) => !a.isBot);
+        return {
+          count: arrows.length,
+          guestId,
+          guest: guest
+            ? {
+                ownerId: guest.ownerId,
+                name: guest.name,
+                sx: Math.round(guest.sx),
+                sy: Math.round(guest.sy),
+                dirX: +guest.dirX.toFixed(2),
+                dirY: +guest.dirY.toFixed(2),
+                alpha: +guest.alpha.toFixed(2),
+              }
+            : null,
+          names: arrows.map((a) => a.name),
+        };
+      }, placed.guestId);
+      check(
+        'off-screen arrow appears for a far second client',
+        !!arrow.guest && arrow.guest.alpha > 0.1,
+        JSON.stringify({ placed, arrow }),
+      );
+      check(
+        'off-screen arrow points toward the far client (rightward)',
+        !!arrow.guest && arrow.guest.dirX > 0.55 && Math.abs(arrow.guest.dirY) < 0.45,
+        JSON.stringify(arrow.guest),
+      );
+      await hostPage.screenshot({ path: `${OUT}/offscreen-arrows.png`, fullPage: true });
+      void guestPage;
+    } finally {
+      await alpha.ctx.close().catch(() => {});
+      await bravo.ctx.close().catch(() => {});
+    }
+  }
+
   // Realtime unreachable: the game must fall back to solo with a notice.
   {
     const ctx = await browser.newContext({ viewport: { width: 1280, height: 720 } });

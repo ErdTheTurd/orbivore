@@ -1,6 +1,7 @@
 import { HOTSPOT, PHYSICS, WORLD, type GameMode, type TeamId } from '../config';
 import { clamp } from '../math';
 import type {
+  BeaconState,
   BotPersonality,
   CellState,
   EjectileState,
@@ -13,6 +14,7 @@ import { massToRadius, speedForMass, World } from '../sim/world';
 import { NET } from './config';
 import {
   personalityFromCode,
+  type BeaconTuple,
   type CellTuple,
   type EjectTuple,
   type EventTuple,
@@ -108,6 +110,7 @@ export class RemoteMirror {
   private foodDirty = true;
   private viruses: VirusState[] = [];
   private hotspots: HotspotState[] = [];
+  private beacons: BeaconState[] = [];
   private roster = new Map<number, RosterEntry>();
   private pred = new Map<number, Pose>();
   private events: EventTuple[] = [];
@@ -194,6 +197,7 @@ export class RemoteMirror {
     for (const id of msg.fr) this.food.delete(id);
     if (msg.full || msg.fa.length || msg.fr.length) this.foodDirty = true;
     if (msg.hs) this.hotspots = msg.hs.map(toHotspot);
+    if (msg.fb) this.beacons = msg.fb.map(toBeacon);
 
     this.roster = new Map<number, RosterEntry>();
     let teamsMode = false;
@@ -393,6 +397,7 @@ export class RemoteMirror {
     d.ejectiles = ejectiles;
     d.viruses = this.viruses;
     d.hotspots = this.hotspots;
+    d.beacons = this.beacons;
     d.owners = this.ownersForDisplay();
     d.setLocalOwner(mine ?? -1);
     d.tick = latest.tick;
@@ -525,6 +530,10 @@ function toVirus(v: VirusTuple): VirusState {
 
 function toHotspot(h: HotspotTuple): HotspotState {
   return { id: h[0], x: h[1], y: h[2], vx: 0, vy: 0, radius: h[3] };
+}
+
+function toBeacon(b: BeaconTuple): BeaconState {
+  return { ownerId: b[0], x: b[1], y: b[2], mass: b[3] };
 }
 
 function toRoster(r: RosterTuple): RosterEntry {
