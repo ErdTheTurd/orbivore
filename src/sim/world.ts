@@ -310,6 +310,19 @@ export class World {
     }
     if (roll < HOTSPOT.bias + TRAIL.chance) return this.spawnFoodTrail();
 
+    this.spawnFoodBalanced();
+    return 1;
+  }
+
+  /** Immediately fills missing pellets into sparse bins (e.g. after AOI-culled host takeover). */
+  topUpFood(): void {
+    this.densityGrid = null;
+    while (this.food.length < FOOD.count) {
+      this.spawnFoodBalanced();
+    }
+  }
+
+  private spawnFoodBalanced(): void {
     const grid = this.densityGridFresh();
     let bestX = 0;
     let bestY = 0;
@@ -325,7 +338,6 @@ export class World {
       }
     }
     this.pushFood(bestX, bestY, 1);
-    return 1;
   }
 
   /** A short, slightly smaller pellet line between hotspots so open ground still has something to chase. */

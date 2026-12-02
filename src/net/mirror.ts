@@ -484,6 +484,8 @@ export class RemoteMirror {
     for (const v of w.viruses) maxId = Math.max(maxId, v.id);
     for (const o of w.owners) maxId = Math.max(maxId, o.id);
     w.nextId = maxId + 1000;
+    // Mirror only holds AOI-visible food; fill the rest of the arena into sparse bins.
+    w.topUpFood();
     return w;
   }
 }
