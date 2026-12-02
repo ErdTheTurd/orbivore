@@ -205,6 +205,8 @@ export class Game {
   start(name: string): void {
     this.dropSession();
     this.world = World.createFresh(name, undefined, this.mode, this.claimLoadout());
+    // Head Start is spent at spawn, before the first tick.
+    this.syncSpentCharges();
     this.phase = 'playing';
     this.peakMass = 0;
     this.deathStats = null;
