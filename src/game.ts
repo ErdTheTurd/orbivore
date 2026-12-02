@@ -52,6 +52,8 @@ export class Game {
   private peakMass = 0;
   private deathStats: DeathStats | null = null;
   private reducedMotion = false;
+  /** Delay the death overlay so the self-swallow FX can finish. */
+  private pendingDeath: { kills: number; timeAlive: number; at: number } | null = null;
 
   private session: OnlineSession | null = null;
   private hosting = false;
@@ -119,6 +121,7 @@ export class Game {
     this.phase = 'playing';
     this.peakMass = 0;
     this.deathStats = null;
+    this.pendingDeath = null;
     this.accum = 0;
     this.controls.enabled = true;
 
@@ -152,6 +155,7 @@ export class Game {
       this.controls.enabled = false;
       this.peakMass = 0;
       this.deathStats = null;
+      this.pendingDeath = null;
       this.accum = 0;
       this.emitLobby();
     }
@@ -184,6 +188,7 @@ export class Game {
     this.phase = 'playing';
     this.peakMass = 0;
     this.deathStats = null;
+    this.pendingDeath = null;
     this.controls.enabled = true;
     const pc = this.world?.playerCentroid();
     if (pc) {
@@ -251,10 +256,11 @@ export class Game {
         this.trackPeak(this.world);
         if (!this.world.isPlayerAlive()) {
           const owner = this.world.playerOwner();
-          this.endRound(owner?.kills ?? 0, owner?.timeAlive ?? 0);
+          this.queueDeath(owner?.kills ?? 0, owner?.timeAlive ?? 0);
           break;
         }
       }
+      this.flushDeath();
       // Sub-tick pose for rendering (interpolation between fixed steps)
       const alpha = this.reducedMotion ? 1 : Math.min(1, Math.max(0, this.accum / TICK_DT));
       this.renderer.setAlpha(alpha);
@@ -329,6 +335,25 @@ export class Game {
     if (now) this.peakMass = Math.max(this.peakMass, now.mass);
   }
 
+  /**
+   * Mark dead and show the death overlay immediately (so net/tests never sit in a
+   * zombie "playing but lifeless" state), while the self-swallow keeps animating
+   * under the translucent screen for a beat.
+   */
+  private queueDeath(kills: number, timeAlive: number): void {
+    if (this.phase === 'dead' || this.pendingDeath) return;
+    this.pendingDeath = { kills, timeAlive, at: performance.now() };
+    this.endRound(kills, timeAlive);
+  }
+
+  private flushDeath(): void {
+    const pending = this.pendingDeath;
+    if (!pending) return;
+    const wait = this.reducedMotion ? 40 : 260;
+    if (performance.now() - pending.at < wait) return;
+    this.pendingDeath = null;
+  }
+
   private endRound(kills: number, timeAlive: number): void {
     this.phase = 'dead';
     this.controls.enabled = false;
@@ -398,6 +423,7 @@ export class Game {
     this.phase = 'playing';
     this.peakMass = 0;
     this.deathStats = null;
+    this.pendingDeath = null;
     this.accum = 0;
     this.controls.enabled = true;
     this.onLobby?.(null);
@@ -582,10 +608,11 @@ export class Game {
       this.trackPeak(world);
       if (this.phase === 'playing' && !world.isPlayerAlive()) {
         const owner = world.playerOwner();
-        this.endRound(owner?.kills ?? 0, owner?.timeAlive ?? 0);
+        this.queueDeath(owner?.kills ?? 0, owner?.timeAlive ?? 0);
         break;
       }
     }
+    this.flushDeath();
     const alpha = this.reducedMotion ? 1 : Math.min(1, Math.max(0, this.accum / TICK_DT));
     this.renderer.setAlpha(alpha);
     this.renderer.update(world, dt);
@@ -616,16 +643,30 @@ export class Game {
     s.sendIntent(intent);
 
     const display = s.mirror.buildDisplay(now, dt, intent.dirX, intent.dirY);
-    this.handleTupleEvents(s.mirror.drainEvents(), s.mirror.localOwnerId() ?? -1);
+    const local = s.mirror.localOwnerId() ?? -1;
+    this.handleTupleEvents(s.mirror.drainEvents(), local);
+    for (const v of s.mirror.drainVanished()) {
+      this.renderer.spawnSwallow({
+        eaterId: v.eaterId,
+        eaterX: v.eaterX,
+        eaterY: v.eaterY,
+        preyX: v.preyX,
+        preyY: v.preyY,
+        preyMass: v.preyMass,
+        color: v.color,
+        kind: v.preyOwnerId === local ? 'self' : 'cell',
+      });
+    }
 
     const me = s.mirror.localRoster();
     if (me) {
       if (me.alive) this.pendingRespawn = false;
-      else if (this.phase === 'playing' && !this.pendingRespawn) this.endRound(me.kills, me.timeAlive);
-      if (this.phase === 'playing' && !this.controls.enabled && me.alive) {
+      else if (this.phase === 'playing' && !this.pendingRespawn) this.queueDeath(me.kills, me.timeAlive);
+      if (this.phase === 'playing' && !this.controls.enabled && me.alive && !this.pendingDeath) {
         this.controls.enabled = true;
       }
     }
+    this.flushDeath();
     if (this.pendingRespawn && now - this.respawnSentAt > RESPAWN_RESEND_MS) {
       s.sendAction('respawn');
       this.respawnSentAt = now;
@@ -644,20 +685,40 @@ export class Game {
   }
 
   private handleTupleEvents(tuples: EventTuple[], local: number): void {
-    for (const [kind, x, y, ownerId] of tuples) {
+    for (const tup of tuples) {
+      const [kind, x, y, ownerId] = tup;
       const mine = ownerId === local;
       if (kind === EVENT_KIND.eat) {
         if (mine) this.sfx.eat();
-        this.renderer.particles.spawnBurst(x, y, 0, 10, 160);
+        const eaterId = tup[4] ?? -1;
+        const preyMass = tup[5] ?? 18;
+        const preyColor = tup[6] ?? 0;
+        const eaterX = tup[7] ?? x;
+        const eaterY = tup[8] ?? y;
+        // Without eater id (legacy), fall back to crumbs only — vanish detection covers the ghost.
+        if (eaterId >= 0) {
+          this.renderer.spawnSwallow({
+            eaterId,
+            eaterX,
+            eaterY,
+            preyX: x,
+            preyY: y,
+            preyMass,
+            color: preyColor,
+            kind: 'cell',
+          });
+        } else {
+          this.renderer.particles.spawnCrumbs(x, y, '#555555', 5, 130);
+        }
       } else if (kind === EVENT_KIND.virusPop) {
         if (mine) this.sfx.split();
         this.renderer.particles.spawnBurst(x, y, 0, 12, 180);
       } else if (kind === EVENT_KIND.death) {
         if (mine) {
           this.sfx.death();
-          this.renderer.particles.spawnBurst(x, y, 4, 14, 200);
+          this.renderer.particles.spawnCrumbs(x, y, '#b8402a', 8, 160);
         } else {
-          this.renderer.particles.spawnBurst(x, y, 2, 8, 140);
+          this.renderer.particles.spawnCrumbs(x, y, '#555555', 4, 120);
         }
       }
     }
@@ -673,14 +734,30 @@ export class Game {
         case 'eatFood': {
           const mine = !online || !!world?.cells.some((c) => c.id === e.eaterId && c.ownerId === local);
           if (mine) this.sfx.gulp();
-          this.renderer.particles.spawnGulp(e.eaterX, e.eaterY, '#444444', e.eaterRadius);
-          this.renderer.jelly.impulse(e.eaterId, 0.35);
+          this.renderer.spawnSwallow({
+            eaterId: e.eaterId,
+            eaterX: e.eaterX,
+            eaterY: e.eaterY,
+            preyX: e.x,
+            preyY: e.y,
+            preyMass: Math.max(2, e.massGained),
+            color: e.color,
+            kind: 'pellet',
+          });
           break;
         }
         case 'eat':
           if (audible(e.eaterOwnerId)) this.sfx.eat();
-          this.renderer.particles.spawnBurst(e.x, e.y, 0, 10, 160);
-          this.renderer.jelly.impulse(e.eaterId, 0.55);
+          this.renderer.spawnSwallow({
+            eaterId: e.eaterId,
+            eaterX: e.eaterX,
+            eaterY: e.eaterY,
+            preyX: e.x,
+            preyY: e.y,
+            preyMass: e.preyMass,
+            color: e.preyColor,
+            kind: e.preyOwnerId === local ? 'self' : 'cell',
+          });
           break;
         case 'split':
           if (audible(e.ownerId)) this.sfx.split();
@@ -716,9 +793,9 @@ export class Game {
         case 'death':
           if (world?.playerOwner()?.id === e.ownerId) {
             this.sfx.death();
-            this.renderer.particles.spawnBurst(e.x, e.y, 4, 14, 200);
+            this.renderer.particles.spawnCrumbs(e.x, e.y, '#b8402a', 8, 160);
           } else {
-            this.renderer.particles.spawnBurst(e.x, e.y, 2, 8, 140);
+            this.renderer.particles.spawnCrumbs(e.x, e.y, '#555555', 4, 120);
           }
           break;
       }

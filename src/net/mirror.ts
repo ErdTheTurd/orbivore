@@ -43,6 +43,20 @@ export interface RosterEntry {
   timeAlive: number;
 }
 
+/** A cell that disappeared between snapshots, paired with the likely eater. */
+export interface VanishedCell {
+  preyId: number;
+  preyOwnerId: number;
+  preyX: number;
+  preyY: number;
+  preyMass: number;
+  eaterId: number;
+  eaterOwnerId: number;
+  eaterX: number;
+  eaterY: number;
+  color: number;
+}
+
 function lerp(a: number, b: number, t: number): number {
   return a + (b - a) * t;
 }
@@ -78,7 +92,10 @@ export class RemoteMirror {
   private roster = new Map<number, RosterEntry>();
   private pred = new Map<number, Pose>();
   private events: EventTuple[] = [];
+  private vanished: VanishedCell[] = [];
   private readonly display = new World(1);
+  /** Prey ids already animated from an explicit eat event this window. */
+  private recentEatPrey = new Set<number>();
 
   constructor(mySid: string) {
     this.mySid = mySid;
@@ -101,6 +118,12 @@ export class RemoteMirror {
   drainEvents(): EventTuple[] {
     const out = this.events;
     this.events = [];
+    return out;
+  }
+
+  drainVanished(): VanishedCell[] {
+    const out = this.vanished;
+    this.vanished = [];
     return out;
   }
 
@@ -143,8 +166,52 @@ export class RemoteMirror {
       this.roster.set(entry.ownerId, entry);
     }
 
+    const prev = this.frames[this.frames.length - 1];
     const cells = new Map<number, CellTuple>();
     for (const c of msg.c) cells.set(c[0], c);
+
+    // Mark prey poses covered by explicit eat events before detecting vanishes.
+    this.recentEatPrey.clear();
+    for (const ev of msg.ev) {
+      if (ev[0] !== 0) continue;
+      this.recentEatPrey.add(Math.round(ev[1] * 10) * 100000 + Math.round(ev[2] * 10));
+      if (ev.length >= 5) this.recentEatPrey.add(ev[4]!);
+    }
+
+    if (prev) {
+      for (const [id, prey] of prev.cells) {
+        if (cells.has(id)) continue;
+        const key = Math.round(prey[2] * 10) * 100000 + Math.round(prey[3] * 10);
+        if (this.recentEatPrey.has(key)) continue;
+        let best: CellTuple | null = null;
+        let bestD = Infinity;
+        for (const eater of cells.values()) {
+          if (eater[1] === prey[1]) continue;
+          if (eater[6] < prey[6] * 1.05) continue;
+          const d = Math.hypot(eater[2] - prey[2], eater[3] - prey[3]);
+          if (d > massToRadius(eater[6]) + massToRadius(prey[6]) * 1.8) continue;
+          if (d < bestD) {
+            bestD = d;
+            best = eater;
+          }
+        }
+        if (!best) continue;
+        const entry = this.roster.get(prey[1]);
+        this.vanished.push({
+          preyId: id,
+          preyOwnerId: prey[1],
+          preyX: prey[2],
+          preyY: prey[3],
+          preyMass: prey[6],
+          eaterId: best[0],
+          eaterOwnerId: best[1],
+          eaterX: best[2],
+          eaterY: best[3],
+          color: entry?.color ?? 0,
+        });
+      }
+    }
+
     this.frames.push({ at: now, tick: msg.t, cells, eject: msg.e });
     if (this.frames.length > FRAME_BUFFER) this.frames.shift();
     this.tick = msg.t;

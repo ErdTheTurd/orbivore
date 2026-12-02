@@ -10,6 +10,7 @@ import { mixHex } from './color';
 import { PelletSprites, pelletHueIndex, PELLET_VARIANTS } from './pellets';
 import { handTable, traceHand } from './hand';
 import { ParticlePool } from './particles';
+import { SwallowSystem, type SwallowSpawn } from './swallow';
 
 interface MergeGhost {
   sx: number;
@@ -33,6 +34,7 @@ export class Renderer {
   readonly camera = new Camera();
   readonly particles = new ParticlePool();
   readonly jelly = new JellySystem();
+  readonly swallow = new SwallowSystem();
   readonly background = new Background();
   readonly pellets = new PelletSprites();
 
@@ -61,8 +63,26 @@ export class Renderer {
     this.reducedMotion = v;
     this.particles.setReducedMotion(v);
     this.jelly.setReducedMotion(v);
+    this.swallow.setReducedMotion(v);
     this.background.setReducedMotion(v);
     this.camera.setReducedMotion(v);
+  }
+
+  spawnSwallow(s: SwallowSpawn): void {
+    this.swallow.spawn(s);
+    const dx = s.preyX - s.eaterX;
+    const dy = s.preyY - s.eaterY;
+    if (s.kind === 'pellet') {
+      this.jelly.dimple(s.eaterId, dx, dy, 0.55);
+    } else {
+      const amount = s.kind === 'self' ? 1.05 : 0.85;
+      this.jelly.gulp(s.eaterId, dx, dy, amount, s.kind === 'self' ? 0.22 : 0.18, false);
+    }
+    const color = CELL_PALETTE[s.color % CELL_PALETTE.length] ?? CELL_PALETTE[0];
+    const crumbs = s.kind === 'pellet' ? (Math.random() < 0.45 ? 2 : 0) : s.kind === 'self' ? 8 : 6;
+    if (crumbs) {
+      this.particles.spawnCrumbs(s.preyX, s.preyY, color, crumbs, s.kind === 'pellet' ? 90 : 140);
+    }
   }
 
   setAlpha(alpha: number): void {
@@ -154,8 +174,24 @@ export class Renderer {
     this.camera.update(dt);
     this.background.update(dt);
     this.jelly.sync(world.cells);
-    this.jelly.update(world.cells, dt);
+    const zoom = this.camera.zoom;
+    const halfW = this.width / zoom / 2;
+    const halfH = this.height / zoom / 2;
+    this.jelly.update(world.cells, dt, {
+      left: this.camera.x - halfW - 80,
+      right: this.camera.x + halfW + 80,
+      top: this.camera.y - halfH - 80,
+      bottom: this.camera.y + halfH + 80,
+    });
     this.particles.update(dt);
+    this.swallow.update(dt, (id) => {
+      const c = world.cells.find((cell) => cell.id === id);
+      if (!c) return null;
+      const x = lerp(c.prevX, c.x, a);
+      const y = lerp(c.prevY, c.y, a);
+      const dm = lerp(c.prevDisplayMass, c.displayMass, a);
+      return { x, y, r: massToRadius(dm) };
+    });
 
     for (const g of this.mergeGhosts) {
       g.life += dt;
@@ -217,6 +253,9 @@ export class Renderer {
     }
 
     this.drawViruses(world, left, right, top, bottom);
+
+    // Prey ghosts sit under living cells so they slip beneath the eater's rim.
+    this.swallow.draw(ctx);
 
     const poses = world.cells.map((c) => ({
       cell: c,
