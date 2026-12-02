@@ -4,6 +4,9 @@ import fs from 'node:fs';
 const BASE = process.env.ORBIVORE_URL ?? 'http://127.0.0.1:4173/orbivore/';
 const OUT = '/opt/cursor/artifacts';
 const GLITCH_RUNS = Number(process.env.GLITCH_RUNS ?? 10);
+/** Shared pool is sticky; start probing past early rooms so checks hit a free lobby. */
+const ROOM_START =
+  Number(process.env.ORBIVORE_ROOM_START ?? 0) || 28 + (Math.floor(Date.now() / 1000) % 8);
 fs.mkdirSync(OUT, { recursive: true });
 
 const results = [];
@@ -37,6 +40,9 @@ async function openToLobby(browser, name, mode = 'ffa') {
   });
   await page.goto(BASE, { waitUntil: 'load' });
   await page.waitForFunction(() => !!window.__orbivore, null, { timeout: 15000 });
+  await page.evaluate((n) => {
+    window.__ORBIVORE_ROOM_START__ = n;
+  }, ROOM_START);
   await page.fill('#nickInput', name);
   await page.evaluate((m) => window.__orbivore.setMode(m), mode);
   await page.click('#playOnlineBtn');
@@ -52,6 +58,9 @@ async function openLateJoin(browser, name) {
   page.on('pageerror', (e) => client.errors.push(`pageerror: ${e.message}`));
   await page.goto(BASE, { waitUntil: 'load' });
   await page.waitForFunction(() => !!window.__orbivore, null, { timeout: 15000 });
+  await page.evaluate((n) => {
+    window.__ORBIVORE_ROOM_START__ = n;
+  }, ROOM_START);
   await page.fill('#nickInput', name);
   const t0 = Date.now();
   await page.click('#playOnlineBtn');
@@ -521,11 +530,12 @@ async function main() {
       const teammateSafe = await hostClient.page.evaluate(() => {
         const w = window.__orbivore.game.world;
         if (!w || w.mode !== 'teams') return { ok: false, reason: 'no world' };
-        const humans = w.owners.filter((o) => o.isPlayer);
-        if (humans.length < 1) return { ok: false, reason: 'need human' };
+        const humans = w.owners.filter((o) => o.isPlayer && w.cells.some((c) => c.ownerId === o.id));
+        if (humans.length < 2) return { ok: false, reason: `need 2 living humans got ${humans.length}` };
         const eaterOwner = humans[0];
-        const preyOwner = w.owners.find((o) => o.id !== eaterOwner.id && o.team === eaterOwner.team);
-        if (!preyOwner) return { ok: false, reason: 'no teammate' };
+        const preyOwner = humans[1];
+        // Temporarily same-team so the eat rule under test is the only difference from FFA.
+        w.assignTeam(preyOwner.id, eaterOwner.team);
         const eater = w.cells.find((c) => c.ownerId === eaterOwner.id);
         const prey = w.cells.find((c) => c.ownerId === preyOwner.id);
         if (!eater || !prey) return { ok: false, reason: 'missing cells' };
@@ -536,7 +546,7 @@ async function main() {
         prey.y = eater.y;
         for (let i = 0; i < 8; i++) w.step(new Map());
         const still = w.cells.some((c) => c.id === preyId);
-        return { ok: still, beforePrey, still, eaterMass: eater.mass };
+        return { ok: still, beforePrey, still, eaterMass: eater.mass, team: eaterOwner.team };
       });
       check(
         'teammates cannot eat each other',
@@ -561,6 +571,11 @@ async function main() {
     await page.evaluate(() => window.__orbivore.setMode('teams'));
     await page.click('#playBtn');
     const ok = await waitFor(async () => page.evaluate(() => window.__orbivore.getPhase() === 'playing'), 8000);
+    await waitFor(
+      async () =>
+        page.evaluate(() => document.querySelectorAll('#leaderList li').length === 2),
+      5000,
+    );
     const state = await page.evaluate(() => {
       const w = window.__orbivore.game.world;
       const teams = [...new Set(w.owners.map((o) => o.team))];
