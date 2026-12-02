@@ -1031,6 +1031,9 @@ async function main() {
     // Buys auto-fill empty slots (dash→1, shield→2); then move rewind in and shield back via the equip toggles.
     await page.click('[data-equip="rewind"][data-slot="1"]');
     await page.click('[data-equip="shield"][data-slot="1"]');
+    await page.evaluate(() => {
+      document.querySelector('#shopList').scrollTop = 0;
+    });
     await sleep(500);
     await page.screenshot({ path: `${OUT}/shop-menu.png`, fullPage: true });
     const bought = await wallet();
