@@ -45,6 +45,20 @@ interface MergeGhost {
 
 const FRAME_SAMPLES = 120;
 
+/** Screen-space box in CSS pixels. */
+interface Rect {
+  x0: number;
+  y0: number;
+  x1: number;
+  y1: number;
+}
+
+const HUD_OBSTACLE_SELECTOR =
+  '.hud .leaderboard, .hud .mass-chip, .hud .room-chip, .hud .fps-chip, .hud .mute-btn, .touch-btn, .joy-zone';
+/** Edge-slide search: angular step (rad) and number of steps each side. */
+const ARROW_SLIDE_STEP = 0.035;
+const ARROW_SLIDE_STEPS = 36;
+
 interface ArrowAnim {
   ownerId: number;
   sx: number;
@@ -91,6 +105,8 @@ export class Renderer {
   private arrowPulseT = 0;
   /** Last drawn arrow infos (for tests). */
   private lastArrows: OffscreenArrowInfo[] = [];
+  private hudRects: Rect[] = [];
+  private hudAge = Number.POSITIVE_INFINITY;
 
   constructor(canvas: HTMLCanvasElement) {
     this.canvas = canvas;
@@ -415,13 +431,19 @@ export class Renderer {
     ctx.restore();
   }
 
+  private minimapRect(): Rect {
+    const size = Math.min(148, this.width * 0.22);
+    const x0 = 14;
+    const y0 = this.height - size - 74;
+    return { x0, y0, x1: x0 + size, y1: y0 + size };
+  }
+
   private drawMinimap(world: World): void {
     const ctx = this.ctx;
-    const mapW = Math.min(148, this.width * 0.22);
-    const mapH = mapW;
-    const margin = 14;
-    const x0 = margin;
-    const y0 = this.height - mapH - margin - 8;
+    const map = this.minimapRect();
+    const { x0, y0 } = map;
+    const mapW = map.x1 - map.x0;
+    const mapH = map.y1 - map.y0;
     const sx = mapW / world.width;
     const sy = mapH / world.height;
 
@@ -601,6 +623,11 @@ export class Renderer {
   private drawOffscreenArrows(world: World): void {
     const dt = Math.min(0.05, Math.max(0.001, this.frameDt));
     this.arrowPulseT += dt;
+    this.hudAge += dt;
+    if (this.hudAge >= ARROWS.hudRefresh) {
+      this.hudRects = [...this.measureHudRects(), this.minimapRect()];
+      this.hudAge = 0;
+    }
     const localId = world.localOwnerId;
     const local = world.playerCentroid();
     const localMass = local?.mass ?? PLAYER_START_FALLBACK;
@@ -668,13 +695,14 @@ export class Renderer {
       const edge = projectToEdge(rawSx, rawSy, this.width, this.height, pad);
       const ang = Math.atan2(rawSy - this.height / 2, rawSx - this.width / 2);
       const distAlpha = clamp01(1.15 - t.dist / 5200);
-      const size = 9 + Math.min(10, Math.sqrt(t.mass) * 0.55);
+      const size = (9 + Math.min(10, Math.sqrt(t.mass) * 0.55)) * ARROWS.scale;
+      const anchor = this.placeArrow(edge.x, edge.y, Math.cos(ang), Math.sin(ang), size);
       let anim = this.arrows.get(t.ownerId);
       if (!anim) {
         anim = {
           ownerId: t.ownerId,
-          sx: edge.x,
-          sy: edge.y,
+          sx: anchor.x,
+          sy: anchor.y,
           alpha: 0,
           ang,
           color: t.color,
@@ -682,8 +710,8 @@ export class Renderer {
           isBot: t.isBot,
           name: t.name,
           size,
-          targetSx: edge.x,
-          targetSy: edge.y,
+          targetSx: anchor.x,
+          targetSy: anchor.y,
           targetAlpha: 0,
           targetAng: ang,
           dirX: Math.cos(ang),
@@ -691,8 +719,8 @@ export class Renderer {
         };
         this.arrows.set(t.ownerId, anim);
       }
-      anim.targetSx = edge.x;
-      anim.targetSy = edge.y;
+      anim.targetSx = anchor.x;
+      anim.targetSy = anchor.y;
       anim.targetAng = ang;
       anim.targetAlpha = (t.isBot ? ARROWS.botAlpha : 1) * (0.45 + 0.55 * distAlpha);
       anim.color = t.color;
@@ -743,6 +771,47 @@ export class Renderer {
     return ownerBeacons(world).filter((b) => b.ownerId !== localId);
   }
 
+  /** Hand-drawn HUD panel rects in canvas CSS pixels (cached; re-measured on a timer). */
+  private measureHudRects(): Rect[] {
+    const origin = this.canvas.getBoundingClientRect();
+    const out: Rect[] = [];
+    for (const el of document.querySelectorAll<HTMLElement>(HUD_OBSTACLE_SELECTOR)) {
+      const r = el.getBoundingClientRect();
+      if (r.width === 0 || r.height === 0) continue;
+      out.push({
+        x0: r.left - origin.left,
+        y0: r.top - origin.top,
+        x1: r.right - origin.left,
+        y1: r.bottom - origin.top,
+      });
+    }
+    return out;
+  }
+
+  /** Keeps the arrow's tip on the edge but slides it along the rim until it clears the HUD. */
+  private placeArrow(sx: number, sy: number, ux: number, uy: number, s: number): { x: number; y: number } {
+    const rects = this.hudRects;
+    if (!rects.length || arrowClear(sx, sy, ux, uy, s, rects)) return { x: sx, y: sy };
+    const cx = this.width / 2;
+    const cy = this.height / 2;
+    const far = Math.hypot(this.width, this.height);
+    const phi0 = Math.atan2(sy - cy, sx - cx);
+    for (let k = 1; k <= ARROW_SLIDE_STEPS; k++) {
+      for (const dir of [1, -1]) {
+        const phi = phi0 + dir * k * ARROW_SLIDE_STEP;
+        const p = projectToEdge(
+          cx + Math.cos(phi) * far,
+          cy + Math.sin(phi) * far,
+          this.width,
+          this.height,
+          ARROWS.pad,
+        );
+        if (arrowClear(p.x, p.y, ux, uy, s, rects)) return p;
+      }
+    }
+    return { x: sx, y: sy };
+  }
+
   private strokeArrow(ctx: CanvasRenderingContext2D, anim: ArrowAnim): void {
     const pulse =
       anim.dangerous && !this.reducedMotion
@@ -769,6 +838,16 @@ export class Renderer {
 
     ctx.save();
     ctx.globalAlpha = anim.alpha;
+    traceChip(ctx, tipX - ux * s * 0.6, tipY - uy * s * 0.6, s * 1.2, anim.ownerId);
+    ctx.fillStyle = PAPER.card;
+    ctx.globalAlpha = anim.alpha * 0.9;
+    ctx.fill();
+    ctx.lineWidth = 1.6;
+    ctx.strokeStyle = PAPER.ink;
+    ctx.globalAlpha = anim.alpha * 0.4;
+    ctx.stroke();
+
+    ctx.globalAlpha = anim.alpha;
     ctx.beginPath();
     ctx.moveTo(tipX, tipY);
     ctx.lineTo(lx, ly);
@@ -779,7 +858,7 @@ export class Renderer {
     ctx.fill();
     ctx.lineJoin = 'round';
     ctx.lineCap = 'round';
-    ctx.lineWidth = anim.dangerous ? 2.6 : 2.1;
+    ctx.lineWidth = anim.dangerous ? 3.2 : 2.8;
     ctx.strokeStyle = anim.dangerous ? PAPER.danger : PAPER.ink;
     ctx.stroke();
 
@@ -788,8 +867,9 @@ export class Renderer {
       ctx.font = `600 11px ${FONT_STACK}`;
       ctx.textAlign = 'center';
       ctx.textBaseline = 'middle';
-      const nx = tipX - ux * (back + 11);
-      const ny = tipY - uy * (back + 11);
+      const labelDist = s * 1.75 + 12;
+      const nx = tipX - ux * labelDist;
+      const ny = tipY - uy * labelDist;
       ctx.lineWidth = 3;
       ctx.strokeStyle = PAPER.card;
       ctx.strokeText(label, nx, ny);
@@ -819,6 +899,54 @@ function projectToEdge(
   const hh = Math.max(1, cy - pad);
   const scale = 1 / Math.max(Math.abs(dx) / hw, Math.abs(dy) / hh, 1e-6);
   return { x: cx + dx * scale, y: cy + dy * scale };
+}
+
+/** Soft paper disc behind an arrow; a slight per-arrow wobble keeps it hand-cut. */
+function traceChip(ctx: CanvasRenderingContext2D, cx: number, cy: number, r: number, seed: number): void {
+  const n = 18;
+  ctx.beginPath();
+  for (let i = 0; i <= n; i++) {
+    const a = (i / n) * Math.PI * 2;
+    const k = 1 + 0.035 * Math.sin(seed * 2.3 + i * 1.7);
+    const x = cx + Math.cos(a) * r * k;
+    const y = cy + Math.sin(a) * r * k;
+    if (i === 0) ctx.moveTo(x, y);
+    else ctx.lineTo(x, y);
+  }
+  ctx.closePath();
+}
+
+/** Conservative box around an arrow: triangle, chip, and name label. */
+function arrowBounds(tx: number, ty: number, ux: number, uy: number, s: number): Rect {
+  const back = s * 1.35;
+  const spread = s * 0.72;
+  const px = -uy;
+  const py = ux;
+  const bx = tx - ux * back;
+  const by = ty - uy * back;
+  const chipX = tx - ux * s * 0.6;
+  const chipY = ty - uy * s * 0.6;
+  const chipR = s * 1.2;
+  const labelDist = s * 1.75 + 12;
+  const labelX = tx - ux * labelDist;
+  const labelY = ty - uy * labelDist;
+  const labelHalf = ARROWS.showNames ? 34 : 0;
+  const xs = [tx, bx + px * spread, bx - px * spread, chipX - chipR, chipX + chipR, labelX - labelHalf, labelX + labelHalf];
+  const ys = [ty, by + py * spread, by - py * spread, chipY - chipR, chipY + chipR, labelY - labelHalf, labelY + labelHalf];
+  return {
+    x0: Math.min(...xs),
+    y0: Math.min(...ys),
+    x1: Math.max(...xs),
+    y1: Math.max(...ys),
+  };
+}
+
+function arrowClear(tx: number, ty: number, ux: number, uy: number, s: number, rects: Rect[]): boolean {
+  const b = arrowBounds(tx, ty, ux, uy, s);
+  for (const r of rects) {
+    if (b.x0 < r.x1 && b.x1 > r.x0 && b.y0 < r.y1 && b.y1 > r.y0) return false;
+  }
+  return true;
 }
 
 function lerpAngle(a: number, b: number, t: number): number {
