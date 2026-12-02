@@ -146,8 +146,12 @@ export const NET_AOI = {
 export const ARROWS = {
   /** Max arrows drawn at once (nearest first). */
   max: 8,
-  /** Screen-edge padding for the arrow tip. */
-  pad: 22,
+  /** Screen-edge padding for the arrow tip (room for the paper chip). */
+  pad: 32,
+  /** Multiplier on the base arrow size so arrows read at a glance. */
+  scale: 1.8,
+  /** Seconds between re-measuring HUD panels that arrows must avoid. */
+  hudRefresh: 0.25,
   /** Ease rate toward the clamped edge position (1/s). */
   ease: 14,
   /** Fade rate for appear / disappear (1/s). */
