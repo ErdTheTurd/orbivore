@@ -1,5 +1,6 @@
 import { CELL_PALETTE } from '../config';
 import { angleOf, lerp } from '../math';
+import { splitBotLabel } from '../sim/names';
 import type { CellState } from '../sim/types';
 import { massToRadius } from '../sim/world';
 
@@ -137,21 +138,52 @@ export class JellySystem {
     ctx.stroke();
 
     if (showName && r > 12) {
-      const nameSize = Math.max(11, Math.min(20, r * 0.38));
+      const { base, botTag } = splitBotLabel(cell.name);
+      // Slightly smaller base font when the [BOT] tag is present so the label still fits
+      const nameSize = Math.max(10, Math.min(botTag ? 17 : 20, r * (botTag ? 0.34 : 0.38)));
+      const tagSize = Math.max(8, nameSize * 0.72);
       const massSize = Math.max(9, Math.min(14, r * 0.26));
-      ctx.textAlign = 'center';
+      const nameY = -massSize * 0.35;
+      ctx.textBaseline = 'middle';
       ctx.lineJoin = 'round';
 
-      ctx.font = `700 ${nameSize}px Outfit, system-ui, sans-serif`;
-      ctx.textBaseline = 'middle';
-      ctx.lineWidth = Math.max(3, nameSize * 0.28);
-      ctx.strokeStyle = 'rgba(0,0,0,0.75)';
-      ctx.strokeText(cell.name, 0, -massSize * 0.35);
-      ctx.fillStyle = '#ffffff';
-      ctx.fillText(cell.name, 0, -massSize * 0.35);
+      if (botTag) {
+        ctx.textAlign = 'left';
+        ctx.font = `700 ${nameSize}px Outfit, system-ui, sans-serif`;
+        const baseGap = ' ';
+        const baseW = ctx.measureText(base + baseGap).width;
+        ctx.font = `700 ${tagSize}px Outfit, system-ui, sans-serif`;
+        const tagW = ctx.measureText(botTag).width;
+        let x = -(baseW + tagW) / 2;
 
+        ctx.font = `700 ${nameSize}px Outfit, system-ui, sans-serif`;
+        ctx.lineWidth = Math.max(3, nameSize * 0.28);
+        ctx.strokeStyle = 'rgba(0,0,0,0.75)';
+        ctx.strokeText(base + baseGap, x, nameY);
+        ctx.fillStyle = '#ffffff';
+        ctx.fillText(base + baseGap, x, nameY);
+        x += baseW;
+
+        ctx.font = `700 ${tagSize}px Outfit, system-ui, sans-serif`;
+        ctx.lineWidth = Math.max(2.5, tagSize * 0.28);
+        ctx.strokeStyle = 'rgba(0,0,0,0.7)';
+        ctx.strokeText(botTag, x, nameY);
+        ctx.fillStyle = 'rgba(255,255,255,0.72)';
+        ctx.fillText(botTag, x, nameY);
+      } else {
+        ctx.textAlign = 'center';
+        ctx.font = `700 ${nameSize}px Outfit, system-ui, sans-serif`;
+        ctx.lineWidth = Math.max(3, nameSize * 0.28);
+        ctx.strokeStyle = 'rgba(0,0,0,0.75)';
+        ctx.strokeText(base, 0, nameY);
+        ctx.fillStyle = '#ffffff';
+        ctx.fillText(base, 0, nameY);
+      }
+
+      ctx.textAlign = 'center';
       ctx.font = `600 ${massSize}px Outfit, system-ui, sans-serif`;
       ctx.lineWidth = Math.max(2.5, massSize * 0.26);
+      ctx.strokeStyle = 'rgba(0,0,0,0.75)';
       ctx.strokeText(String(Math.floor(cell.mass)), 0, nameSize * 0.55);
       ctx.fillStyle = '#ffffff';
       ctx.fillText(String(Math.floor(cell.mass)), 0, nameSize * 0.55);

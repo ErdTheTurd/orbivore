@@ -5,6 +5,7 @@ import '@fontsource/outfit/800.css';
 import './styles.css';
 
 import { Game } from './game';
+import { sanitizePlayerName, splitBotLabel } from './sim/names';
 
 const NICK_KEY = 'orbivore_nick';
 
@@ -163,10 +164,13 @@ function mount(): void {
     if (!fpsChip.hidden) fpsChip.textContent = `${Math.round(game.renderer.fps)} FPS`;
     const board = game.world.leaderboard(8);
     leaderList.innerHTML = board
-      .map(
-        (row, i) =>
-          `<li class="${row.isPlayer ? 'you' : ''}"><span>${i + 1}. ${escapeHtml(row.name)}</span><span class="mass">${Math.floor(row.mass)}</span></li>`,
-      )
+      .map((row, i) => {
+        const { base, botTag } = splitBotLabel(row.name);
+        const label = botTag
+          ? `${escapeHtml(base)} <span class="bot-tag">${escapeHtml(botTag)}</span>`
+          : escapeHtml(base);
+        return `<li class="${row.isPlayer ? 'you' : ''}"><span>${i + 1}. ${label}</span><span class="mass">${Math.floor(row.mass)}</span></li>`;
+      })
       .join('');
   });
 
@@ -185,7 +189,8 @@ function mount(): void {
 
   const beginPlay = async () => {
     await unlockAudio();
-    const name = nickInput.value.trim() || 'Orb';
+    const name = sanitizePlayerName(nickInput.value);
+    nickInput.value = name;
     saveNick(name);
     menuScreen.hidden = true;
     deathScreen.hidden = true;

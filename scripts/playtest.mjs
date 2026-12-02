@@ -230,12 +230,29 @@ async function runDesktop() {
   log.push(`titleNarrow=${JSON.stringify(titleNarrowM)} ok=${titleNarrowOk}`);
   await page.setViewportSize({ width: 1280, height: 720 });
 
-  await page.fill('#nickInput', 'Playtester');
+  // Typed [BOT] must be stripped from human nicknames
+  await page.fill('#nickInput', 'Ed [BOT]');
   await page.click('#playBtn');
   await page.waitForFunction(() => window.__orbivore?.getPhase() === 'playing');
   // Real keyboard path: focus must leave the menu after Play
   const focusTag = await page.evaluate(() => document.activeElement?.tagName || '');
   log.push(`focusAfterPlay=${focusTag}`);
+  const nickSanitized = await page.evaluate(() => {
+    const owner = window.__orbivore.game.world.owners.find((o) => o.isPlayer);
+    const cells = window.__orbivore.game.world.playerCells();
+    const nickVal = document.getElementById('nickInput')?.value || '';
+    return {
+      ownerName: owner?.name || '',
+      cellName: cells[0]?.name || '',
+      nickVal,
+      ok:
+        !!owner &&
+        !/\[BOT\]/i.test(owner.name) &&
+        cells.every((c) => !/\[BOT\]/i.test(c.name)) &&
+        !/\[BOT\]/i.test(nickVal),
+    };
+  });
+  log.push(`nickSanitized=${JSON.stringify(nickSanitized)}`);
 
   // Early Space at low mass should toast, not silently fail
   await parkSafe(page);
@@ -499,7 +516,7 @@ async function runDesktop() {
   log.push(`virusPop=${JSON.stringify(virusPop)}`);
   await page.screenshot({ path: path.join(OUT, 'orbivore-virus-pop.png') });
 
-  // Bots
+  // Bots — every bot name must end with [BOT] on cells and leaderboard
   const bots = await page.evaluate(() => {
     const w = window.__orbivore.game.world;
     const masses = w.owners
@@ -510,13 +527,50 @@ async function runDesktop() {
         return { name: o.name, personality: o.personality, mass: m };
       })
       .sort((a, b) => b.mass - a.mass);
+    const cellNames = w.cells.filter((c) => !c.isPlayer).map((c) => c.name);
+    const board = w.leaderboard(8);
+    const allTagged =
+      masses.length > 0 &&
+      masses.every((b) => / \[BOT\]$/i.test(b.name)) &&
+      cellNames.every((n) => / \[BOT\]$/i.test(n)) &&
+      board.filter((r) => !r.isPlayer).every((r) => / \[BOT\]$/i.test(r.name));
     return {
       count: masses.length,
       apex: masses.slice(0, 5),
       hunters: masses.filter((b) => b.personality === 'hunter').length,
+      allTagged,
+      boardSample: board.slice(0, 5).map((r) => ({ name: r.name, isPlayer: r.isPlayer })),
     };
   });
   log.push(`bots=${JSON.stringify(bots)}`);
+
+  // Frame a large bot + leaderboard for visual proof
+  await page.evaluate(() => {
+    const w = window.__orbivore.game.world;
+    const r = window.__orbivore.game.renderer;
+    const botsCells = w.cells.filter((c) => !c.isPlayer).sort((a, b) => b.mass - a.mass);
+    const bot = botsCells[0];
+    const me = w.playerCells()[0];
+    if (!bot || !me) return;
+    me.x = bot.x - 140;
+    me.y = bot.y;
+    me.vx = 0;
+    me.vy = 0;
+    me.mass = 40;
+    me.displayMass = 40;
+    for (const c of w.cells) {
+      if (c.isPlayer || c.id === bot.id) continue;
+      if (Math.hypot(c.x - bot.x, c.y - bot.y) < 700) {
+        c.x += 2200;
+        c.y += 2200;
+      }
+    }
+    r.camera.snap(bot.x - 40, bot.y, bot.mass + me.mass, r.width, r.height);
+    window.__orbivore.game.controls.hasPointer = false;
+  });
+  await sleep(250);
+  await page.screenshot({ path: path.join(OUT, 'orbivore-bot-tag-leaderboard.png') });
+  await page.screenshot({ path: path.join(OUT, 'orbivore-bot-tag-cell.png') });
 
   // Death + respawn
   await page.evaluate(() => window.__orbivore.killPlayer());
@@ -613,6 +667,8 @@ async function runDesktop() {
     splitAfterRespawn,
     apexMass: bots.apex[0]?.mass ?? 0,
     hunters: bots.hunters,
+    botsTaggedOk: !!bots.allTagged,
+    nickSanitizedOk: !!nickSanitized.ok,
     fps,
     frame,
     smoothFrame,
@@ -727,6 +783,8 @@ const checks = [
   ['merge', desktop.mergeOk],
   ['apex bot exists', desktop.apexMass >= 100],
   ['hunters present', desktop.hunters >= 3],
+  ['bots tagged [BOT]', desktop.botsTaggedOk],
+  ['player nick strips [BOT]', desktop.nickSanitizedOk],
   ['desktop fps', desktop.fps > 40],
   ['desktop smooth frames', desktop.smoothOk],
   ['respawn', desktop.respawnMass > 0],

@@ -58,7 +58,8 @@ canvas#game {
   position: absolute;
   top: max(16px, env(safe-area-inset-top));
   right: max(16px, env(safe-area-inset-right));
-  min-width: 228px;
+  min-width: 248px;
+  max-width: min(320px, calc(100vw - 32px));
   padding: 16px 18px;
   border-radius: 12px;
   background:
@@ -100,6 +101,13 @@ canvas#game {
 .leaderboard .mass {
   font-variant-numeric: tabular-nums;
   font-weight: 800;
+}
+
+.leaderboard .bot-tag {
+  font-size: 0.78em;
+  font-weight: 700;
+  letter-spacing: 0.02em;
+  color: rgba(255, 255, 255, 0.58);
 }
 
 .mass-chip {

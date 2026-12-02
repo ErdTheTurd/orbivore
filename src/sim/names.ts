@@ -57,8 +57,38 @@ const LAST = [
   'Pebble',
 ] as const;
 
+/** Visible bot marker — always displayed with a leading space. */
+export const BOT_TAG = '[BOT]';
+export const BOT_SUFFIX = ` ${BOT_TAG}`;
+
+const BOT_TAG_RE = /\[BOT\]/gi;
+
+/** Strip any player-typed [BOT] marker so humans can never impersonate bots. */
+export function sanitizePlayerName(raw: string): string {
+  let s = raw.replace(BOT_TAG_RE, '').replace(/\s+/g, ' ').trim();
+  if (!s) s = 'Orb';
+  return s.slice(0, 16);
+}
+
+/** Ensure a bot display name ends with " [BOT]". */
+export function formatBotDisplayName(base: string): string {
+  const cleaned = base.replace(BOT_TAG_RE, '').replace(/\s+/g, ' ').trim() || 'Bot';
+  return `${cleaned}${BOT_SUFFIX}`;
+}
+
+/** Split a stored display name into base + optional bot tag for dual-style drawing. */
+export function splitBotLabel(name: string): { base: string; botTag: string | null } {
+  const trimmed = name.trim();
+  const m = trimmed.match(/^(.*?)\s*\[BOT\]\s*$/i);
+  if (m?.[1] != null && /\[BOT\]/i.test(trimmed)) {
+    const base = m[1].replace(/\s+/g, ' ').trim();
+    return { base: base || 'Bot', botTag: BOT_TAG };
+  }
+  return { base: trimmed, botTag: null };
+}
+
 export function randomBotName(rng: Rng): string {
-  return `${rng.pick(FIRST)} ${rng.pick(LAST)}`;
+  return formatBotDisplayName(`${rng.pick(FIRST)} ${rng.pick(LAST)}`);
 }
 
 export function randomPersonality(rng: Rng): BotPersonality {
