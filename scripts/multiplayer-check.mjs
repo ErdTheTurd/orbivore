@@ -547,6 +547,8 @@ async function main() {
         const beforePrey = prey.mass;
         const preyId = prey.id;
         eater.mass = Math.max(eater.mass, beforePrey * 3 + 40);
+        eater.spawnProtect = 0;
+        prey.spawnProtect = 0;
         prey.x = eater.x;
         prey.y = eater.y;
         for (let i = 0; i < 8; i++) w.step(new Map());
