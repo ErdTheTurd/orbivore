@@ -25,6 +25,8 @@ export interface CellState {
   age: number;
   /** Impulse leftover from split/eject boost */
   boost: number;
+  /** Seconds of spawn protection remaining (fresh spawn only). */
+  spawnProtect: number;
 }
 
 export interface FoodState {
@@ -50,12 +52,22 @@ export interface EjectileState {
   alive: boolean;
 }
 
-/** Spiky green hazard — pops oversized cells into pieces. */
+/** Ink bur hazard — pops oversized cells into pieces. */
 export interface VirusState {
   id: number;
   x: number;
   y: number;
   mass: number;
+}
+
+/** Slow-drifting pellet hotspot (sim-only; clients infer density from food). */
+export interface HotspotState {
+  id: number;
+  x: number;
+  y: number;
+  vx: number;
+  vy: number;
+  radius: number;
 }
 
 export interface OwnerState {
@@ -83,6 +95,7 @@ export interface WorldSnapshot {
   food: FoodState[];
   ejectiles: EjectileState[];
   viruses: VirusState[];
+  hotspots: HotspotState[];
   owners: OwnerState[];
   foodDebt: number;
   width: number;

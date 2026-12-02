@@ -3,16 +3,33 @@
 export const TICK_HZ = 60;
 export const TICK_DT = 1 / TICK_HZ;
 
+/**
+ * Arena footprint. Before: 5200² ≈ 27.0M area.
+ * After: 8200² ≈ 67.2M area (~2.49×). Linear scale ≈ 1.58×.
+ */
 export const WORLD = {
-  width: 5200,
-  height: 5200,
+  width: 8200,
+  height: 8200,
   borderPadding: 40,
 } as const;
 
+/**
+ * Pellet budget scales with area so density stays comparable to the old map.
+ * Before: 1750 on 27.0M (~64.7 / M). After: 4200 on 67.2M (~62.5 / M).
+ */
 export const FOOD = {
-  count: 1750,
+  count: 4200,
   mass: 3.2,
-  respawnPerTick: 3.2,
+  respawnPerTick: 7.5,
+} as const;
+
+/** Slow-drifting pellet hotspots that give the mid-game somewhere to aim. */
+export const HOTSPOT = {
+  count: 5,
+  radius: 520,
+  /** Fraction of respawns biased into a hotspot. */
+  bias: 0.55,
+  driftSpeed: 28,
 } as const;
 
 export const PLAYER = {
@@ -23,30 +40,50 @@ export const PLAYER = {
   splitMinMass: 24,
   ejectMinMass: 16,
   ejectMass: 5.5,
-  ejectSpeed: 740,
-  splitSpeed: 820,
+  ejectSpeed: 680,
+  splitSpeed: 760,
   mergeCooldown: 9.5,
-  viewBase: 920,
+  viewBase: 1000,
 } as const;
 
+/**
+ * Seconds of spawn protection after a fresh spawn / respawn.
+ * Split / bur-pop pieces do not inherit protection.
+ */
+export const SPAWN = {
+  protectSec: 3.6,
+  /** Prefer placing spawns at least this far from other living cells. */
+  clearRadius: 900,
+  margin: 640,
+} as const;
+
+/**
+ * Ink burs — hand-inked blot hazards that shatter oversized cells.
+ * Same gameplay niche as classic “viruses”, original paper-and-ink look.
+ */
 export const VIRUS = {
-  count: 22,
-  /** Base mass / size of a thorn bush */
+  count: 30,
+  /** Base mass / size of an ink bur */
   mass: 100,
-  /** Cells larger than this (by mass) pop when they hit a virus */
+  /** Cells larger than this (by mass) pop when they hit a bur */
   popMinMass: 55,
   /** How many pieces a popped cell splits into */
   popPieces: 8,
-  color: '#86a94f',
-  border: '#2b2622',
+  color: '#c45a3a',
+  ink: '#2b2622',
+  wash: '#efb24a',
 } as const;
 
 export const PHYSICS = {
   /** radius = SCALE * sqrt(mass) */
   radiusScale: 4.2,
-  /** Small cells move briskly; mass slowdown is gentle (classic genre). */
-  baseSpeed: 760,
-  speedMassExponent: 0.22,
+  /**
+   * Before: baseSpeed 760 / exponent 0.22.
+   * After: slightly slower small cells, smoother mass falloff.
+   * Friction stays high so steering remains snappy.
+   */
+  baseSpeed: 620,
+  speedMassExponent: 0.28,
   /**
    * Steer snap rate (1/s). High enough that velocity tracks the pointer with
    * almost no lag — classic genre feel, not floaty glide.
@@ -68,16 +105,28 @@ export const PHYSICS = {
   displayMassRate: 9.5,
   /** Same-owner merge glide attract strength. */
   mergeAttract: 2.4,
+  /**
+   * Bots only chase prey when this much bigger than eatRatio allows.
+   * Keeps early bots farming instead of hyper-aggro duels.
+   */
+  botHuntMargin: 1.45,
 } as const;
 
 export const CAMERA = {
   /** Critically-damped follow frequency (Hz). */
-  followFreq: 3.4,
-  zoomFreq: 2.6,
+  followFreq: 3.2,
+  zoomFreq: 2.4,
   /** Extra framing pad so all player pieces stay on screen. */
   framePad: 1.42,
-  minZoom: 0.28,
+  minZoom: 0.22,
   maxZoom: 1.35,
+} as const;
+
+/** Interest radius for host food snapshot culling (world units). */
+export const NET_AOI = {
+  /** Pad beyond mass-based view so food streams in before it is on screen. */
+  foodPad: 700,
+  minRadius: 1600,
 } as const;
 
 /** Display face for canvas labels and UI; loaded from self-hosted Baloo 2 (SIL OFL). */

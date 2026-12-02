@@ -596,6 +596,62 @@ async function main() {
     await ctx.close();
   }
 
+  // Arena pace: bigger map, scaled pellets, spawn protect, hotspots, minimap.
+  {
+    const ctx = await browser.newContext({ viewport: { width: 1280, height: 720 } });
+    const page = await ctx.newPage();
+    await page.goto(BASE, { waitUntil: 'load' });
+    await page.waitForFunction(() => !!window.__orbivore, null, { timeout: 15000 });
+    await page.fill('#nickInput', 'Pace');
+    await page.click('#playBtn');
+    const ok = await waitFor(async () => page.evaluate(() => window.__orbivore.getPhase() === 'playing'), 8000);
+    const stats = await page.evaluate(() => window.__orbivore.getArenaStats());
+    const area = (stats?.width ?? 0) * (stats?.height ?? 0);
+    check('solo pace match starts', ok);
+    check(
+      'arena is ~2–3× prior area (≥ 2.2× of 5200²)',
+      area >= 5200 * 5200 * 2.2,
+      `area=${area} size=${stats?.width}x${stats?.height}`,
+    );
+    check(
+      'pellet budget scales with arena',
+      (stats?.config?.foodBudget ?? 0) >= 3500 && (stats?.food ?? 0) >= 3000,
+      `budget=${stats?.config?.foodBudget} live=${stats?.food}`,
+    );
+    check(
+      'base speed is slower than the old 760',
+      (stats?.config?.baseSpeed ?? 999) <= 660,
+      `baseSpeed=${stats?.config?.baseSpeed}`,
+    );
+    check(
+      'spawn protection is active on a fresh player',
+      (stats?.protect ?? 0) > 1.5,
+      `protect=${stats?.protect}`,
+    );
+    check(
+      'ink burs and pellet hotspots exist',
+      (stats?.viruses ?? 0) >= 20 && (stats?.hotspots ?? 0) >= 3,
+      `viruses=${stats?.viruses} hotspots=${stats?.hotspots}`,
+    );
+    await page.screenshot({ path: `${OUT}/arena-pace.png`, fullPage: true });
+    // Zoom out a bit by parking near an ink bur for a second screenshot.
+    await page.evaluate(() => {
+      const w = window.__orbivore.game.world;
+      const bur = w.viruses[0];
+      const pcs = w.playerCells();
+      if (bur && pcs[0]) {
+        pcs[0].x = bur.x - 220;
+        pcs[0].y = bur.y;
+        pcs[0].spawnProtect = 0;
+        pcs[0].mass = 140;
+        pcs[0].displayMass = 140;
+      }
+    });
+    await sleep(400);
+    await page.screenshot({ path: `${OUT}/arena-bur-hotspot.png`, fullPage: true });
+    await ctx.close();
+  }
+
   // Realtime unreachable: the game must fall back to solo with a notice.
   {
     const ctx = await browser.newContext({ viewport: { width: 1280, height: 720 } });

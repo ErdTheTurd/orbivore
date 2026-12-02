@@ -1,4 +1,16 @@
-import { FOOD, PHYSICS, PLAYER, TEAM, TICK_DT, VIRUS, WORLD, type GameMode, type TeamId } from '../config';
+import {
+  FOOD,
+  HOTSPOT,
+  PHYSICS,
+  PLAYER,
+  SPAWN,
+  TEAM,
+  TICK_DT,
+  VIRUS,
+  WORLD,
+  type GameMode,
+  type TeamId,
+} from '../config';
 import { clamp, dist2, len } from '../math';
 import { randomBotName, randomPersonality, sanitizePlayerName } from './names';
 import { Rng } from './rng';
@@ -7,6 +19,7 @@ import type {
   CellState,
   EjectileState,
   FoodState,
+  HotspotState,
   OwnerState,
   SimEvent,
   VirusState,
@@ -47,6 +60,7 @@ export class World {
   food: FoodState[] = [];
   ejectiles: EjectileState[] = [];
   viruses: VirusState[] = [];
+  hotspots: HotspotState[] = [];
   owners: OwnerState[] = [];
   foodDebt = 0;
   events: SimEvent[] = [];
@@ -86,41 +100,56 @@ export class World {
 
     const player = this.createOwner(sanitizePlayerName(playerName), true, null);
     this.playerOwnerId = player.id;
-    const px = this.rng.range(800, this.width - 800);
-    const py = this.rng.range(800, this.height - 800);
-    this.spawnOwnerCell(player, px, py, PLAYER.startMass);
+    const spawn = this.pickSpawnPoint();
+    this.spawnOwnerCell(player, spawn.x, spawn.y, PLAYER.startMass, true);
     // Generous starter bloom so the first seconds feel juicy
     for (let i = 0; i < 70; i++) {
       const a = this.rng.range(0, Math.PI * 2);
       const d = this.rng.range(40, 320);
       this.food.push({
         id: this.allocId(),
-        x: clamp(px + Math.cos(a) * d, 60, this.width - 60),
-        y: clamp(py + Math.sin(a) * d, 60, this.height - 60),
+        x: clamp(spawn.x + Math.cos(a) * d, 60, this.width - 60),
+        y: clamp(spawn.y + Math.sin(a) * d, 60, this.height - 60),
         mass: FOOD.mass * this.rng.range(0.9, 1.3),
         hue: this.rng.range(0, 360),
         alive: true,
       });
     }
 
-    // Seed a tougher field: apex hunters + mid threats + grazers
-    this.spawnBot('hunter', this.rng.range(140, 210));
-    this.spawnBot('hunter', this.rng.range(120, 180));
-    this.spawnBot('opportunist', this.rng.range(100, 160));
-    for (let i = 3; i < PHYSICS.botCount; i++) {
+    // Early field is mostly grazers; a couple mid threats, no nearby apex.
+    this.spawnBot('opportunist', this.rng.range(70, 110));
+    this.spawnBot('opportunist', this.rng.range(55, 95));
+    for (let i = 2; i < PHYSICS.botCount; i++) {
       this.spawnBot();
     }
   }
 
   private bootstrapArena(): void {
+    this.spawnHotspots();
     for (let i = 0; i < FOOD.count; i++) {
       this.spawnFood(true);
     }
     this.spawnViruses();
   }
 
+  private spawnHotspots(): void {
+    const margin = HOTSPOT.radius + 280;
+    for (let i = 0; i < HOTSPOT.count; i++) {
+      const ang = this.rng.range(0, Math.PI * 2);
+      const spd = HOTSPOT.driftSpeed * this.rng.range(0.55, 1.15);
+      this.hotspots.push({
+        id: this.allocId(),
+        x: this.rng.range(margin, this.width - margin),
+        y: this.rng.range(margin, this.height - margin),
+        vx: Math.cos(ang) * spd,
+        vy: Math.sin(ang) * spd,
+        radius: HOTSPOT.radius * this.rng.range(0.85, 1.2),
+      });
+    }
+  }
+
   private spawnViruses(): void {
-    const margin = 350;
+    const margin = 420;
     for (let i = 0; i < VIRUS.count; i++) {
       let x = this.rng.range(margin, this.width - margin);
       let y = this.rng.range(margin, this.height - margin);
@@ -130,7 +159,7 @@ export class World {
         for (let tries = 0; tries < 10; tries++) {
           x = this.rng.range(margin, this.width - margin);
           y = this.rng.range(margin, this.height - margin);
-          if (dist2(x, y, pc.x, pc.y) > 650 * 650) break;
+          if (dist2(x, y, pc.x, pc.y) > 900 * 900) break;
         }
       }
       this.viruses.push({
@@ -140,6 +169,32 @@ export class World {
         mass: VIRUS.mass,
       });
     }
+  }
+
+  /** Spread spawns across the map — farthest from living cells wins. */
+  pickSpawnPoint(): { x: number; y: number } {
+    const margin = SPAWN.margin;
+    let bestX = this.rng.range(margin, this.width - margin);
+    let bestY = this.rng.range(margin, this.height - margin);
+    let bestMin = -1;
+    const tries = 18;
+    for (let t = 0; t < tries; t++) {
+      const x = this.rng.range(margin, this.width - margin);
+      const y = this.rng.range(margin, this.height - margin);
+      let nearest = Infinity;
+      for (const c of this.cells) {
+        const d = Math.hypot(c.x - x, c.y - y);
+        if (d < nearest) nearest = d;
+      }
+      if (!this.cells.length) nearest = SPAWN.clearRadius * 2;
+      if (nearest > bestMin) {
+        bestMin = nearest;
+        bestX = x;
+        bestY = y;
+        if (nearest >= SPAWN.clearRadius) break;
+      }
+    }
+    return { x: bestX, y: bestY };
   }
 
   private createOwner(name: string, isPlayer: boolean, personality: BotPersonality | null): OwnerState {
@@ -194,7 +249,13 @@ export class World {
     return a?.team != null && a.team === b?.team;
   }
 
-  private spawnOwnerCell(owner: OwnerState, x: number, y: number, mass: number): CellState {
+  private spawnOwnerCell(
+    owner: OwnerState,
+    x: number,
+    y: number,
+    mass: number,
+    protect = false,
+  ): CellState {
     const cell: CellState = {
       id: this.allocId(),
       ownerId: owner.id,
@@ -214,6 +275,7 @@ export class World {
       mergeTimer: 0,
       age: 0,
       boost: 0,
+      spawnProtect: protect ? SPAWN.protectSec : 0,
     };
     this.cells.push(cell);
     this.events.push({ type: 'spawn', ownerId: owner.id, x, y });
@@ -222,30 +284,40 @@ export class World {
 
   private spawnFood(anywhere = false): void {
     const margin = 60;
-    const f: FoodState = {
-      id: this.allocId(),
-      x: this.rng.range(margin, this.width - margin),
-      y: this.rng.range(margin, this.height - margin),
-      mass: FOOD.mass * this.rng.range(0.85, 1.2),
-      hue: this.rng.range(0, 360),
-      alive: true,
-    };
-    if (!anywhere) {
+    let x = this.rng.range(margin, this.width - margin);
+    let y = this.rng.range(margin, this.height - margin);
+
+    const useHotspot = this.hotspots.length > 0 && (anywhere || this.rng.next() < HOTSPOT.bias);
+    if (useHotspot) {
+      const h = this.hotspots[this.rng.int(0, this.hotspots.length - 1)]!;
+      const a = this.rng.range(0, Math.PI * 2);
+      const d = this.rng.range(0, h.radius) * Math.sqrt(this.rng.next());
+      x = clamp(h.x + Math.cos(a) * d, margin, this.width - margin);
+      y = clamp(h.y + Math.sin(a) * d, margin, this.height - margin);
+    } else if (!anywhere) {
       // Prefer empty-looking spots away from player centroid
       const pc = this.playerCentroid();
       if (pc) {
         for (let tries = 0; tries < 6; tries++) {
-          const x = this.rng.range(margin, this.width - margin);
-          const y = this.rng.range(margin, this.height - margin);
-          if (dist2(x, y, pc.x, pc.y) > 700 * 700) {
-            f.x = x;
-            f.y = y;
+          const tx = this.rng.range(margin, this.width - margin);
+          const ty = this.rng.range(margin, this.height - margin);
+          if (dist2(tx, ty, pc.x, pc.y) > 900 * 900) {
+            x = tx;
+            y = ty;
             break;
           }
         }
       }
     }
-    this.food.push(f);
+
+    this.food.push({
+      id: this.allocId(),
+      x,
+      y,
+      mass: FOOD.mass * this.rng.range(0.85, 1.2),
+      hue: this.rng.range(0, 360),
+      alive: true,
+    });
   }
 
   private spawnBot(forcePersonality?: BotPersonality, massOverride?: number): void {
@@ -254,25 +326,27 @@ export class World {
     const owner = this.createOwner(name, false, personality);
     let mass = massOverride;
     if (mass == null) {
-      // Mix of small grazers, mid threats, and a few apex orbs
+      // Mostly grazers early; apex is rare and far away
       const roll = this.rng.next();
-      if (roll < 0.55) mass = this.rng.range(16, 40);
-      else if (roll < 0.85) mass = this.rng.range(45, 95);
-      else mass = this.rng.range(110, 220);
+      if (roll < 0.62) mass = this.rng.range(16, 38);
+      else if (roll < 0.9) mass = this.rng.range(40, 85);
+      else mass = this.rng.range(100, 170);
     }
-    const margin = 220;
-    // Keep apex away from the player's starter bloom
+    const spot = this.pickSpawnPoint();
     const pc = this.playerCentroid();
-    let x = this.rng.range(margin, this.width - margin);
-    let y = this.rng.range(margin, this.height - margin);
-    if (pc && mass > 90) {
-      for (let tries = 0; tries < 8; tries++) {
-        x = this.rng.range(margin, this.width - margin);
-        y = this.rng.range(margin, this.height - margin);
-        if (dist2(x, y, pc.x, pc.y) > 1100 * 1100) break;
+    let x = spot.x;
+    let y = spot.y;
+    if (pc && mass > 80) {
+      for (let tries = 0; tries < 10; tries++) {
+        const far = this.pickSpawnPoint();
+        if (dist2(far.x, far.y, pc.x, pc.y) > 1600 * 1600) {
+          x = far.x;
+          y = far.y;
+          break;
+        }
       }
     }
-    this.spawnOwnerCell(owner, x, y, mass);
+    this.spawnOwnerCell(owner, x, y, mass, true);
   }
 
   playerOwner(): OwnerState | undefined {
@@ -346,13 +420,8 @@ export class World {
     owner.timeAlive = 0;
     // Clear leftover cells just in case
     this.cells = this.cells.filter((c) => c.ownerId !== owner.id);
-    const margin = 500;
-    this.spawnOwnerCell(
-      owner,
-      this.rng.range(margin, this.width - margin),
-      this.rng.range(margin, this.height - margin),
-      PLAYER.startMass,
-    );
+    const spot = this.pickSpawnPoint();
+    this.spawnOwnerCell(owner, spot.x, spot.y, PLAYER.startMass, true);
   }
 
   /** Advance one fixed tick. Each human owner steers with its own intent (missing = idle). */
@@ -377,6 +446,7 @@ export class World {
       c.age += TICK_DT;
       c.mergeTimer = Math.max(0, c.mergeTimer - TICK_DT);
       c.boost = Math.max(0, c.boost * PHYSICS.splitDecay);
+      c.spawnProtect = Math.max(0, (c.spawnProtect ?? 0) - TICK_DT);
       // Creamy size ease toward true mass
       c.displayMass += (c.mass - c.displayMass) * massEase;
     }
@@ -390,6 +460,7 @@ export class World {
       }
     }
 
+    this.driftHotspots();
     this.applyMovement(intents);
     this.integrate();
     this.handleFood();
@@ -401,6 +472,38 @@ export class World {
     this.maintainBots();
 
     return this.events;
+  }
+
+  private driftHotspots(): void {
+    const pad = HOTSPOT.radius + 200;
+    for (const h of this.hotspots) {
+      h.x += h.vx * TICK_DT;
+      h.y += h.vy * TICK_DT;
+      if (h.x < pad) {
+        h.x = pad;
+        h.vx = Math.abs(h.vx);
+      } else if (h.x > this.width - pad) {
+        h.x = this.width - pad;
+        h.vx = -Math.abs(h.vx);
+      }
+      if (h.y < pad) {
+        h.y = pad;
+        h.vy = Math.abs(h.vy);
+      } else if (h.y > this.height - pad) {
+        h.y = this.height - pad;
+        h.vy = -Math.abs(h.vy);
+      }
+      // Gentle wander so paths aren't perfectly linear
+      if (this.rng.chance(0.01)) {
+        const ang = this.rng.range(-0.35, 0.35);
+        const c = Math.cos(ang);
+        const s = Math.sin(ang);
+        const nx = h.vx * c - h.vy * s;
+        const ny = h.vx * s + h.vy * c;
+        h.vx = nx;
+        h.vy = ny;
+      }
+    }
   }
 
   private applyMovement(intents: ReadonlyMap<number, InputIntent>): void {
@@ -613,6 +716,7 @@ export class World {
             mergeTimer: PLAYER.mergeCooldown * 0.85,
             age: 0,
             boost: PLAYER.splitSpeed * 0.85,
+            spawnProtect: 0,
           };
           additions.push(child);
           this.events.push({
@@ -652,6 +756,7 @@ export class World {
         if (eaten.has(prey.id)) continue;
         if (prey.ownerId === eater.ownerId) continue;
         if (this.sameTeam(eater.ownerId, prey.ownerId)) continue;
+        if ((eater.spawnProtect ?? 0) > 0 || (prey.spawnProtect ?? 0) > 0) continue;
         if (eater.mass < prey.mass * PHYSICS.eatRatio) continue;
         const pr = massToRadius(prey.mass);
         const d = Math.hypot(eater.x - prey.x, eater.y - prey.y);
@@ -796,20 +901,15 @@ export class World {
         dead.score = 0;
         dead.kills = 0;
         dead.timeAlive = 0;
-        const margin = 250;
         const roll = this.rng.next();
         const mass =
-          roll < 0.5
-            ? this.rng.range(18, 45)
-            : roll < 0.82
-              ? this.rng.range(50, 110)
-              : this.rng.range(120, 200);
-        this.spawnOwnerCell(
-          dead,
-          this.rng.range(margin, this.width - margin),
-          this.rng.range(margin, this.height - margin),
-          mass,
-        );
+          roll < 0.58
+            ? this.rng.range(18, 42)
+            : roll < 0.88
+              ? this.rng.range(45, 95)
+              : this.rng.range(100, 160);
+        const spot = this.pickSpawnPoint();
+        this.spawnOwnerCell(dead, spot.x, spot.y, mass, true);
       } else {
         this.spawnBot();
       }
@@ -885,6 +985,7 @@ export class World {
         mergeTimer: PLAYER.mergeCooldown,
         age: 0,
         boost: PLAYER.splitSpeed,
+        spawnProtect: 0,
       };
       this.cells.push(child);
       this.events.push({ type: 'split', ownerId: ownerId, parentId: parent.id, childId: child.id });
@@ -940,12 +1041,15 @@ export class World {
     cx /= mass;
     cy /= mass;
 
+    const timeAlive = owner?.timeAlive ?? 0;
+    const early = timeAlive < 12 || mass < 55;
     const board = this.leaderboard(1);
     const leader = board[0];
     const playerMass = this.playerCentroid()?.mass ?? 0;
     const playerIsLeader = !!leader?.isPlayer;
-    // Difficulty scales when a human sits on top of the board
-    const huntLeaderBoost = playerIsLeader ? 1.55 : playerMass > mass * 0.85 ? 1.2 : 1;
+    // Milder late-game pressure only — early bots farm
+    const huntLeaderBoost = early ? 0.55 : playerIsLeader ? 1.25 : playerMass > mass * 0.85 ? 1.05 : 1;
+    const huntNeed = PHYSICS.eatRatio * PHYSICS.botHuntMargin;
 
     let threatX = 0;
     let threatY = 0;
@@ -958,15 +1062,19 @@ export class World {
     let foodX = 0;
     let foodY = 0;
     let foodW = 0;
+    let hotspotX = 0;
+    let hotspotY = 0;
+    let hotspotW = 0;
     let leaderX = 0;
     let leaderY = 0;
     let leaderW = 0;
 
     const sense =
-      (personality === 'hunter' ? 1200 : 950) + Math.sqrt(mass) * 55 * huntLeaderBoost;
+      (personality === 'hunter' ? 1100 : 900) + Math.sqrt(mass) * 48 * Math.max(1, huntLeaderBoost);
 
     for (const other of this.cells) {
       if (other.ownerId === ownerId) continue;
+      if ((other.spawnProtect ?? 0) > 0) continue;
       const d2 = dist2(cx, cy, other.x, other.y);
       if (d2 > sense * sense) continue;
       const d = Math.sqrt(d2) || 1;
@@ -975,9 +1083,9 @@ export class World {
         threatX += (cx - other.x) * w;
         threatY += (cy - other.y) * w;
         threatW += w;
-      } else if (mass > other.mass * PHYSICS.eatRatio) {
+      } else if (mass > other.mass * huntNeed) {
         let w = (mass / Math.max(other.mass, 1)) / d;
-        if (other.isPlayer) w *= 1.8 * huntLeaderBoost;
+        if (other.isPlayer) w *= 1.35 * huntLeaderBoost;
         preyX += (other.x - cx) * w;
         preyY += (other.y - cy) * w;
         preyW += w;
@@ -986,8 +1094,8 @@ export class World {
           bestPreyMass = other.mass;
         }
       }
-      if (other.isPlayer && playerIsLeader) {
-        const w = (2.4 * huntLeaderBoost) / d;
+      if (!early && other.isPlayer && playerIsLeader && mass > other.mass * huntNeed) {
+        const w = (1.6 * huntLeaderBoost) / d;
         leaderX += (other.x - cx) * w;
         leaderY += (other.y - cy) * w;
         leaderW += w;
@@ -997,9 +1105,9 @@ export class World {
     for (const f of this.food) {
       if (!f.alive) continue;
       const d2 = dist2(cx, cy, f.x, f.y);
-      if (d2 > (sense * 0.85) * (sense * 0.85)) continue;
+      if (d2 > (sense * 0.9) * (sense * 0.9)) continue;
       const d = Math.sqrt(d2) || 1;
-      const w = 1.35 / d;
+      const w = (early ? 2.1 : 1.45) / d;
       foodX += (f.x - cx) * w;
       foodY += (f.y - cy) * w;
       foodW += w;
@@ -1016,15 +1124,26 @@ export class World {
       foodW += w;
     }
 
+    for (const h of this.hotspots) {
+      const d2 = dist2(cx, cy, h.x, h.y);
+      if (d2 > (sense * 1.4) * (sense * 1.4)) continue;
+      const d = Math.sqrt(d2) || 1;
+      const w = (early ? 1.8 : 1.1) / d;
+      hotspotX += (h.x - cx) * w;
+      hotspotY += (h.y - cy) * w;
+      hotspotW += w;
+    }
+
     let dirX = 0;
     let dirY = 0;
     let split = false;
     let eject = false;
 
     const flee = threatW > 0;
-    const hunt = preyW > 0;
+    const hunt = preyW > 0 && !early;
     const canSplitAttack =
-      mass > bestPreyMass * PHYSICS.eatRatio * 1.35 &&
+      !early &&
+      mass > bestPreyMass * PHYSICS.eatRatio * 1.45 &&
       mass >= PLAYER.splitMinMass &&
       group.length < PLAYER.maxCells &&
       bestPreyDist < massToRadius(mass) * 6.5;
@@ -1033,12 +1152,12 @@ export class World {
       if (flee) {
         dirX = threatX;
         dirY = threatY;
-      } else if (foodW > 0) {
-        dirX = foodX;
-        dirY = foodY;
+      } else if (foodW > 0 || hotspotW > 0) {
+        dirX = foodX + hotspotX * 0.7;
+        dirY = foodY + hotspotY * 0.7;
       } else if (hunt && preyW > foodW) {
-        dirX = preyX * 0.55;
-        dirY = preyY * 0.55;
+        dirX = preyX * 0.45;
+        dirY = preyY * 0.45;
       } else {
         dirX = this.rng.range(-1, 1);
         dirY = this.rng.range(-1, 1);
@@ -1047,44 +1166,52 @@ export class World {
       if (flee && threatW > preyW * 1.35) {
         dirX = threatX;
         dirY = threatY;
-      } else if (leaderW > 0) {
-        // Player is #1 — stalk them. (Bot mass is always <= leader mass, so
-        // never require mass > playerMass * eatRatio here.)
-        dirX = leaderX + preyX * 0.45;
-        dirY = leaderY + preyY * 0.45;
-        if (canSplitAttack && this.rng.chance(0.045 * huntLeaderBoost)) split = true;
-      } else if (hunt) {
+      } else if (early) {
+        dirX = foodX + hotspotX;
+        dirY = foodY + hotspotY;
+        if (Math.hypot(dirX, dirY) < 1e-3) {
+          dirX = this.rng.range(-1, 1);
+          dirY = this.rng.range(-1, 1);
+        }
+      } else if (leaderW > 0 && mass > 90) {
+        dirX = leaderX + preyX * 0.4;
+        dirY = leaderY + preyY * 0.4;
+        if (canSplitAttack && this.rng.chance(0.03 * huntLeaderBoost)) split = true;
+      } else if (hunt && mass > bestPreyMass * huntNeed) {
         dirX = preyX;
         dirY = preyY;
-        if (canSplitAttack && this.rng.chance(0.038)) split = true;
-        else if (mass > 55 && bestPreyDist < 420 && this.rng.chance(0.02)) split = true;
-      } else if (foodW > 0) {
-        dirX = foodX;
-        dirY = foodY;
+        if (canSplitAttack && this.rng.chance(0.028)) split = true;
+      } else if (foodW > 0 || hotspotW > 0) {
+        dirX = foodX + hotspotX * 0.85;
+        dirY = foodY + hotspotY * 0.85;
       } else {
         dirX = this.rng.range(-1, 1);
         dirY = this.rng.range(-1, 1);
       }
     } else {
-      // opportunist — feeds hard, then pounces; joins leader hunts when big
+      // opportunist — roam / farm first; pounce only when clearly bigger
       if (flee && threatW > 0.0035) {
         dirX = threatX;
         dirY = threatY;
-      } else if (hunt && (preyW > foodW * 0.55 || (leaderW > 0 && mass > 70))) {
-        dirX = preyX + leaderX * 0.5;
-        dirY = preyY + leaderY * 0.5;
-        if (canSplitAttack && this.rng.chance(0.028 * huntLeaderBoost)) split = true;
-      } else if (foodW > 0) {
-        dirX = foodX;
-        dirY = foodY;
+      } else if (early || !(hunt && preyW > foodW * 0.9 && mass > 80)) {
+        dirX = foodX + hotspotX * 0.9 + (this.width * 0.5 - cx) * 0.0004;
+        dirY = foodY + hotspotY * 0.9 + (this.height * 0.5 - cy) * 0.0004;
+        if (Math.hypot(dirX, dirY) < 1e-3) {
+          dirX = this.rng.range(-1, 1);
+          dirY = this.rng.range(-1, 1);
+        }
+      } else if (hunt) {
+        dirX = preyX + leaderX * 0.35;
+        dirY = preyY + leaderY * 0.35;
+        if (canSplitAttack && this.rng.chance(0.02 * huntLeaderBoost)) split = true;
       } else {
         dirX = (this.width * 0.5 - cx) * 0.001 + this.rng.range(-1, 1);
         dirY = (this.height * 0.5 - cy) * 0.001 + this.rng.range(-1, 1);
       }
-      if (!flee && mass > 45 && this.rng.chance(0.01)) eject = true;
+      if (!flee && !early && mass > 55 && this.rng.chance(0.008)) eject = true;
     }
 
-    // Big cells steer clear of thorn bushes
+    // Big cells steer clear of ink burs
     if (mass >= VIRUS.popMinMass * 0.9) {
       const vr = massToRadius(VIRUS.mass);
       for (const virus of this.viruses) {
@@ -1098,7 +1225,7 @@ export class World {
       }
     }
 
-    const wall = 280;
+    const wall = 320;
     if (cx < wall) dirX += (wall - cx) * 0.02;
     if (cy < wall) dirY += (wall - cy) * 0.02;
     if (cx > this.width - wall) dirX -= (cx - (this.width - wall)) * 0.02;
@@ -1152,6 +1279,7 @@ export class World {
       food: this.food.map((f) => ({ ...f })),
       ejectiles: this.ejectiles.map((e) => ({ ...e })),
       viruses: this.viruses.map((v) => ({ ...v })),
+      hotspots: this.hotspots.map((h) => ({ ...h })),
       owners: this.owners.map((o) => ({ ...o })),
       foodDebt: this.foodDebt,
       width: this.width,
@@ -1164,10 +1292,11 @@ export class World {
     w.tick = snap.tick;
     w.rng = Rng.from(snap.rngState);
     w.nextId = snap.nextId;
-    w.cells = snap.cells.map((c) => ({ ...c }));
+    w.cells = snap.cells.map((c) => ({ ...c, spawnProtect: c.spawnProtect ?? 0 }));
     w.food = snap.food.map((f) => ({ ...f }));
     w.ejectiles = snap.ejectiles.map((e) => ({ ...e }));
     w.viruses = (snap.viruses ?? []).map((v) => ({ ...v }));
+    w.hotspots = (snap.hotspots ?? []).map((h) => ({ ...h }));
     w.owners = snap.owners.map((o) => ({ ...o }));
     w.foodDebt = snap.foodDebt;
     w.width = snap.width;

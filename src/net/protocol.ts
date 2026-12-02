@@ -1,14 +1,34 @@
 import type { World } from '../sim/world';
-import type { BotPersonality, CellState, EjectileState, FoodState, SimEvent, VirusState } from '../sim/types';
+import type {
+  BotPersonality,
+  CellState,
+  EjectileState,
+  FoodState,
+  HotspotState,
+  SimEvent,
+  VirusState,
+} from '../sim/types';
 
 /*
  * Compact wire format. Arrays instead of objects keep per-snapshot payloads small;
  * positions are rounded to 0.1 world units and masses to 0.01.
  */
-export type CellTuple = [id: number, ownerId: number, x: number, y: number, vx: number, vy: number, mass: number, displayMass: number];
+export type CellTuple = [
+  id: number,
+  ownerId: number,
+  x: number,
+  y: number,
+  vx: number,
+  vy: number,
+  mass: number,
+  displayMass: number,
+  /** Spawn-protect tenths of a second (0 = none). */
+  protectTenths: number,
+];
 export type FoodTuple = [id: number, x: number, y: number, mass: number, hue: number];
 export type EjectTuple = [id: number, x: number, y: number, vx: number, vy: number, mass: number, color: number];
 export type VirusTuple = [id: number, x: number, y: number, mass: number];
+export type HotspotTuple = [id: number, x: number, y: number, radius: number];
 export type RosterTuple = [
   ownerId: number,
   sid: string,
@@ -53,6 +73,8 @@ export interface SnapshotMsg {
   ev: EventTuple[];
   /** Present on resync and join snapshots: the complete food and virus sets. */
   full?: { f: FoodTuple[]; v: VirusTuple[] };
+  /** Slow-drifting pellet hotspots (tiny; sent every snap). */
+  hs?: HotspotTuple[];
 }
 
 export interface InputMsg {
@@ -102,7 +124,17 @@ const q1 = (v: number): number => Math.round(v * 10) / 10;
 const q2 = (v: number): number => Math.round(v * 100) / 100;
 
 export function cellTuple(c: CellState): CellTuple {
-  return [c.id, c.ownerId, q1(c.x), q1(c.y), q1(c.vx), q1(c.vy), q2(c.mass), q2(c.displayMass)];
+  return [
+    c.id,
+    c.ownerId,
+    q1(c.x),
+    q1(c.y),
+    q1(c.vx),
+    q1(c.vy),
+    q2(c.mass),
+    q2(c.displayMass),
+    Math.round((c.spawnProtect ?? 0) * 10),
+  ];
 }
 
 export function foodTuple(f: FoodState): FoodTuple {
@@ -115,6 +147,10 @@ export function ejectTuple(e: EjectileState): EjectTuple {
 
 export function virusTuple(v: VirusState): VirusTuple {
   return [v.id, q1(v.x), q1(v.y), q2(v.mass)];
+}
+
+export function hotspotTuple(h: HotspotState): HotspotTuple {
+  return [h.id, q1(h.x), q1(h.y), q1(h.radius)];
 }
 
 export function rosterFor(world: World, sidOf: (ownerId: number) => string): RosterTuple[] {
