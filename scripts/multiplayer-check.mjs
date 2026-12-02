@@ -3,6 +3,7 @@ import fs from 'node:fs';
 
 const BASE = process.env.ORBIVORE_URL ?? 'http://127.0.0.1:4173/orbivore/';
 const OUT = '/opt/cursor/artifacts';
+const GLITCH_RUNS = Number(process.env.GLITCH_RUNS ?? 10);
 fs.mkdirSync(OUT, { recursive: true });
 
 const results = [];
@@ -26,7 +27,7 @@ async function waitFor(fn, timeoutMs) {
   return false;
 }
 
-async function openClient(browser, name) {
+async function openToLobby(browser, name) {
   const ctx = await browser.newContext({ viewport: { width: 1280, height: 720 } });
   const page = await ctx.newPage();
   const client = { name, page, ctx, errors: [] };
@@ -38,8 +39,44 @@ async function openClient(browser, name) {
   await page.waitForFunction(() => !!window.__orbivore, null, { timeout: 15000 });
   await page.fill('#nickInput', name);
   await page.click('#playOnlineBtn');
-  await page.waitForFunction(() => window.__orbivore.getPhase() === 'playing', null, { timeout: 20000 });
+  const ok = await waitFor(async () => page.evaluate(() => window.__orbivore.getPhase() === 'lobby'), 20000);
+  if (!ok) throw new Error(`${name} did not reach lobby`);
   return client;
+}
+
+async function openLateJoin(browser, name) {
+  const ctx = await browser.newContext({ viewport: { width: 1280, height: 720 } });
+  const page = await ctx.newPage();
+  const client = { name, page, ctx, errors: [] };
+  page.on('pageerror', (e) => client.errors.push(`pageerror: ${e.message}`));
+  await page.goto(BASE, { waitUntil: 'load' });
+  await page.waitForFunction(() => !!window.__orbivore, null, { timeout: 15000 });
+  await page.fill('#nickInput', name);
+  const t0 = Date.now();
+  await page.click('#playOnlineBtn');
+  const playing = await waitFor(async () => page.evaluate(() => window.__orbivore.getPhase() === 'playing'), 20000);
+  const lobby = await page.evaluate(() => window.__orbivore.getPhase() === 'lobby');
+  client.joinMs = Date.now() - t0;
+  client.skippedLobby = playing && !lobby;
+  if (!playing) throw new Error(`${name} late join did not enter the match`);
+  return client;
+}
+
+async function lobbySnap(client) {
+  return client.page.evaluate(() => {
+    const o = window.__orbivore;
+    const info = o.getLobby();
+    const names = [...document.querySelectorAll('#lobbyList li')].map((li) =>
+      li.textContent.replace(/\s+/g, ' ').trim(),
+    );
+    return {
+      phase: o.getPhase(),
+      room: o.game.roomInfo(),
+      lobby: info,
+      names,
+      timer: document.querySelector('#lobbyTimer')?.textContent ?? '',
+    };
+  });
 }
 
 async function snap(client) {
@@ -110,10 +147,18 @@ async function waitSeenAlive(clients) {
   }, 5000);
   if (!ok) {
     const snaps = await Promise.all(clients.map(snap));
-    console.log(`note: not every client saw every living human's cell within 5s: ${snaps
-      .map((s, i) => `${clients[i].name}[${s.humans.map((h) => `${h.name}${h.alive ? '' : '(dead)'}:${s.cells.filter((c) => c.ownerId === h.id).length}`).join(' ')}]`)
-      .join(' ')}`);
+    console.log(
+      `note: not every client saw every living human's cell within 5s: ${snaps
+        .map(
+          (s, i) =>
+            `${clients[i].name}[${s.humans
+              .map((h) => `${h.name}${h.alive ? '' : '(dead)'}:${s.cells.filter((c) => c.ownerId === h.id).length}`)
+              .join(' ')}]`,
+        )
+        .join(' ')}`,
+    );
   }
+  return ok;
 }
 
 async function steerAll(clients, seconds) {
@@ -148,75 +193,154 @@ async function screenshotSideBySide(a, b, file) {
   await page.close();
 }
 
+async function startMatchFromLobby(host) {
+  await host.page.evaluate(() => window.__orbivore.startNow());
+}
+
 async function main() {
   const browser = await chromium.launch({ headless: true });
   const clients = [];
+  let delta = null;
   try {
     for (const name of ['Alpha', 'Bravo', 'Charlie']) {
-      clients.push(await openClient(browser, name));
+      clients.push(await openToLobby(browser, name));
     }
     const [alpha, bravo, charlie] = clients;
 
-    const allSeeEachOther = await waitFor(async () => {
-      const snaps = await Promise.all(clients.map(snap));
-      return snaps.every((s) => s.info && s.info.players === 3 && s.humans.length >= 3);
-    }, 25000);
-    let snaps = await Promise.all(clients.map(snap));
+    const lobbyReady = await waitFor(async () => {
+      const snaps = await Promise.all(clients.map(lobbySnap));
+      return snaps.every((s) => s.phase === 'lobby' && s.lobby && s.lobby.players.length === 3);
+    }, 15000);
+    let lobbies = await Promise.all(clients.map(lobbySnap));
     check(
-      'three clients join the same Realtime room and see each other',
-      allSeeEachOther,
-      snaps.map((s) => `${s.info?.room ? `room ${s.info.room}` : 'no room'} players=${s.info?.players} humans=${s.humans.length}`).join('; '),
+      'three clients share a lobby with three names listed',
+      lobbyReady,
+      lobbies.map((s) => `room=${s.room?.room} names=${s.names.join(',')}`).join('; '),
     );
 
+    const starts = lobbies.map((s) => s.lobby?.startsAt ?? 0);
+    const startsAligned = starts.every((t) => Math.abs(t - starts[0]) < 1500);
+    check('lobby countdown start timestamp is shared', startsAligned, `startsAt=${starts.join(',')}`);
+
+    const remainings = lobbies.map((s) => s.lobby?.remainingMs ?? -1);
+    const remainClose = remainings.every((r) => Math.abs(r - remainings[0]) < 2000) && remainings[0] > 1000;
+    check(
+      'lobby countdown remaining time matches across clients',
+      remainClose,
+      `remainingMs=${remainings.join(',')}`,
+    );
+
+    const listed = lobbies.every((s) =>
+      ['Alpha', 'Bravo', 'Charlie'].every((n) => s.names.some((x) => x.includes(n))),
+    );
+    check('lobby lists every waiting nickname', listed);
+
+    await screenshotSideBySide(alpha, bravo, 'lobby-two-clients');
+
+    // Early start via Start now (any player may press; Alpha presses).
+    await startMatchFromLobby(alpha);
+    const started = await waitFor(async () => {
+      const snaps = await Promise.all(clients.map(snap));
+      return snaps.every((s) => s.phase === 'playing' && s.humans.length >= 3);
+    }, 12000);
+    check('Start now begins the match for every client', started);
+
+    let snaps = await Promise.all(clients.map(snap));
     const hosts = snaps.filter((s) => s.info?.hosting);
     check('exactly one host is elected', hosts.length === 1, `hosts=${hosts.length}`);
     check('oldest player (Alpha) is host', snaps[0].info?.hosting === true);
 
+    // Others appear quickly after join is covered by the late-join test below;
+    // also assert current peers already see each other within 1s of match start.
+    const peerVisible = await waitFor(async () => {
+      const s = await Promise.all(clients.map(snap));
+      return s.every((x) => x.humans.filter((h) => h.alive).every((h) => x.cells.some((c) => c.ownerId === h.id)));
+    }, 1000);
+    check('after match start, every client sees every living human within ~1s', peerVisible);
+
+    // Late join into a running match skips the lobby.
+    delta = await openLateJoin(browser, 'Delta');
+    clients.push(delta);
+    check('late joiner skips the lobby and drops into the match', delta.skippedLobby, `joinMs=${delta.joinMs}`);
+
+    const deltaSeesPeers = await waitFor(async () => {
+      const s = await snap(delta);
+      const names = new Set(s.humans.map((h) => h.name));
+      const cellsOk = s.humans
+        .filter((h) => h.alive && h.name !== 'Delta')
+        .every((h) => s.cells.some((c) => c.ownerId === h.id));
+      return names.has('Alpha') && names.has('Bravo') && names.has('Charlie') && cellsOk;
+    }, 1000);
+    const deltaSnap = await snap(delta);
+    check(
+      'late joiner sees other humans within ~1s',
+      deltaSeesPeers,
+      `humans=${deltaSnap.humans.map((h) => h.name).join(',')} cells=${deltaSnap.cells.length}`,
+    );
+
+    // Movement / visibility (glitch stress later).
+    const active = [alpha, bravo, charlie];
     let pcBefore;
     let pcAfter;
     for (let attempt = 1; attempt <= 3; attempt++) {
-      await Promise.all(clients.map(ensureAlive));
-      await waitSeenAlive(clients);
-      pcBefore = await Promise.all(clients.map(snap));
-      await steerAll(clients, 3);
-      pcAfter = await Promise.all(clients.map(snap));
+      await Promise.all(active.map(ensureAlive));
+      await waitSeenAlive(active);
+      pcBefore = await Promise.all(active.map(snap));
+      await steerAll(active, 3);
+      pcAfter = await Promise.all(active.map(snap));
       const stayedAlive = pcAfter.every((s, i) => s.phase === 'playing' && pcBefore[i].phase === 'playing');
       if (stayedAlive) break;
-      console.log(`note: attempt ${attempt} - a client was eaten by a bot during the steering window (normal spawn risk); retrying`);
+      console.log(`note: attempt ${attempt} - a client was eaten by a bot during the steering window; retrying`);
     }
-    for (let i = 0; i < clients.length; i++) {
-      const own = pcBefore[i].pc && pcAfter[i].pc
-        ? Math.hypot(pcAfter[i].pc.x - pcBefore[i].pc.x, pcAfter[i].pc.y - pcBefore[i].pc.y)
-        : 0;
-      check(
-        `${clients[i].name} moves own cell`,
-        own > 120,
-        `moved ${own.toFixed(0)} units; phase ${pcBefore[i].phase}->${pcAfter[i].phase}; cells ${pcBefore[i].cells.length}->${pcAfter[i].cells.length}`,
-      );
+    for (let i = 0; i < active.length; i++) {
+      const own =
+        pcBefore[i].pc && pcAfter[i].pc
+          ? Math.hypot(pcAfter[i].pc.x - pcBefore[i].pc.x, pcAfter[i].pc.y - pcBefore[i].pc.y)
+          : 0;
+      check(`${active[i].name} moves own cell`, own > 120, `moved ${own.toFixed(0)} units`);
     }
-    for (let i = 0; i < clients.length; i++) {
-      const seen = pcAfter[i].humans.filter((h) => h.id !== pcAfter[i].me);
+    for (let i = 0; i < active.length; i++) {
+      const seen = pcAfter[i].humans.filter((h) => h.id !== pcAfter[i].me && ['Alpha', 'Bravo', 'Charlie'].includes(h.name));
       const moved = seen.map((h) => {
         const a = centroidOf(pcBefore[i], h.id);
         const b = centroidOf(pcAfter[i], h.id);
         return a && b ? Math.hypot(b.x - a.x, b.y - a.y) : 0;
       });
       check(
-        `${clients[i].name} sees other players moving`,
+        `${active[i].name} sees other original players moving`,
         seen.length === 2 && moved.every((d) => d > 60),
-        `moved=${moved.map((d) => d.toFixed(0)).join(',')}; seen=${seen
-          .map((h) => `${h.name}#${h.id}:${h.alive ? 'alive' : 'dead'}:${pcAfter[i].cells.filter((c) => c.ownerId === h.id).length}cells`)
-          .join(',')}`,
+        `moved=${moved.map((d) => d.toFixed(0)).join(',')}`,
       );
     }
 
     await screenshotSideBySide(bravo, charlie, 'multiplayer-two-clients');
 
-    const hostClient = clients.find((c) => c.name === 'Alpha');
+    // Departed player disappears promptly on every remaining client.
+    const beforeLeave = await Promise.all(clients.map(snap));
+    const deltaOwner = ownerIdByName(beforeLeave[beforeLeave.length - 1], 'Delta');
+    await delta.ctx.close();
+    const stillOpen = [alpha, bravo, charlie];
+    const gone = await waitFor(async () => {
+      const s = await Promise.all(stillOpen.map(snap));
+      return s.every(
+        (x) =>
+          x.info?.players === 3 &&
+          !x.humans.some((h) => h.name === 'Delta') &&
+          !x.cells.some((c) => c.ownerId === deltaOwner),
+      );
+    }, 5000);
+    const goneDetail = await Promise.all(stillOpen.map(async (c) => {
+      const s = await snap(c);
+      return `${c.name}:players=${s.info?.players},hasDelta=${s.humans.some((h) => h.name === 'Delta')}`;
+    }));
+    check('departed player disappears promptly on every client', gone, goneDetail.join('; '));
+
+    // Eat / respawn
+    await Promise.all(stillOpen.map(ensureAlive));
+    const hostClient = alpha;
     const preyClient = bravo;
     const hostSnap = await snap(hostClient);
     const preyOwnerId = ownerIdByName(hostSnap, preyClient.name);
-    await Promise.all([ensureAlive(hostClient), ensureAlive(preyClient)]);
     const injected = await hostClient.page.evaluate((preyId) => {
       const w = window.__orbivore.game.world;
       const prey = w.cells.find((c) => c.ownerId === preyId);
@@ -230,14 +354,11 @@ async function main() {
       return true;
     }, preyOwnerId);
     check('eat setup: prey and eater both have cells on the host', injected);
-    const preyDied = await waitFor(async () => {
-      const s = await snap(preyClient);
-      return s.phase === 'dead';
-    }, 8000);
+    const preyDied = await waitFor(async () => (await snap(preyClient)).phase === 'dead', 8000);
     check('one client can eat another (eaten client shows death screen)', preyDied);
 
     const leaderboardsAll = await Promise.all(
-      clients.map(async (c) => {
+      stillOpen.map(async (c) => {
         const s = await snap(c);
         return ['Alpha', 'Bravo', 'Charlie'].every((n) => s.leaders.some((l) => l.includes(n)));
       }),
@@ -255,8 +376,8 @@ async function main() {
       : false;
     check('eaten player respawns through the host', respawned);
 
-    await Promise.all(clients.map(ensureAlive));
-    const beforeMigration = await Promise.all(clients.map(snap));
+    await Promise.all(stillOpen.map(ensureAlive));
+    const beforeMigration = await Promise.all(stillOpen.map(snap));
     const survivorsCellIds = new Set(beforeMigration[2].cells.map((c) => c.id));
     const charlieOwner = ownerIdByName(beforeMigration[2], 'Charlie');
     await alpha.ctx.close();
@@ -266,6 +387,13 @@ async function main() {
       return s.every((x) => x.info?.players === 2) && s.filter((x) => x.info?.hosting).length === 1;
     }, 15000);
     check('host migrates when the host tab closes', migrated);
+
+    // Alpha must be gone after migration on every remaining client.
+    const alphaGone = await waitFor(async () => {
+      const s = await Promise.all(remaining.map(snap));
+      return s.every((x) => !x.humans.some((h) => h.name === 'Alpha'));
+    }, 2000);
+    check('departed host disappears promptly after migration', alphaGone);
 
     const newHost = await Promise.all(remaining.map(snap));
     const newHostIdx = newHost.findIndex((s) => s.info?.hosting);
@@ -302,7 +430,7 @@ async function main() {
 
     await screenshotSideBySide(bravo, charlie, 'multiplayer-after-migration');
 
-    for (const c of clients) {
+    for (const c of [bravo, charlie]) {
       if (c.errors.length) check(`${c.name} has no runtime errors`, false, c.errors.slice(0, 3).join(' | '));
       else check(`${c.name} has no runtime errors`, true);
     }
@@ -310,27 +438,89 @@ async function main() {
     for (const c of clients) await c.ctx.close().catch(() => {});
   }
 
+  // Lobby timer start (shortened) without Start now.
+  {
+    const a = await openToLobby(browser, 'TimerA');
+    const b = await openToLobby(browser, 'TimerB');
+    try {
+      await a.page.evaluate(() => window.__orbivore.shortenLobby(2500));
+      const started = await waitFor(async () => {
+        const sa = await a.page.evaluate(() => window.__orbivore.getPhase());
+        const sb = await b.page.evaluate(() => window.__orbivore.getPhase());
+        return sa === 'playing' && sb === 'playing';
+      }, 10000);
+      check('shortened lobby timer starts the match without Start now', started);
+    } finally {
+      await a.ctx.close().catch(() => {});
+      await b.ctx.close().catch(() => {});
+    }
+  }
+
   // Realtime unreachable: the game must fall back to solo with a notice.
-  const ctx = await browser.newContext({ viewport: { width: 1280, height: 720 } });
-  const page = await ctx.newPage();
-  const errors = [];
-  page.on('pageerror', (e) => errors.push(e.message));
-  await page.routeWebSocket(/supabase\.co/, (ws) => ws.close());
-  await page.goto(BASE, { waitUntil: 'load' });
-  await page.waitForFunction(() => !!window.__orbivore, null, { timeout: 15000 });
-  await page.fill('#nickInput', 'Offline');
-  const started = Date.now();
-  await page.click('#playOnlineBtn');
-  const fellBack = await waitFor(async () => {
-    return page.evaluate(() => window.__orbivore.getPhase() === 'playing');
-  }, 15000);
-  const toastText = await page.evaluate(() => document.querySelector('#toast')?.textContent ?? '');
+  {
+    const ctx = await browser.newContext({ viewport: { width: 1280, height: 720 } });
+    const page = await ctx.newPage();
+    await page.routeWebSocket(/supabase\.co/, (ws) => ws.close());
+    await page.goto(BASE, { waitUntil: 'load' });
+    await page.waitForFunction(() => !!window.__orbivore, null, { timeout: 15000 });
+    await page.fill('#nickInput', 'Offline');
+    const started = Date.now();
+    await page.click('#playOnlineBtn');
+    const fellBack = await waitFor(async () => page.evaluate(() => window.__orbivore.getPhase() === 'playing'), 15000);
+    const toastText = await page.evaluate(() => document.querySelector('#toast')?.textContent ?? '');
+    check(
+      'unreachable Realtime falls back to solo with a notice',
+      fellBack && /unavailable/i.test(toastText),
+      `after ${Date.now() - started}ms, toast="${toastText}"`,
+    );
+    await ctx.close();
+  }
+
+  // Glitch stress: ~10 short three-client visibility runs after match start.
+  let glitchFails = 0;
+  for (let run = 1; run <= GLITCH_RUNS; run++) {
+    const batch = [];
+    try {
+      for (const name of [`G${run}a`, `G${run}b`, `G${run}c`]) batch.push(await openToLobby(browser, name));
+      await waitFor(async () => {
+        const snaps = await Promise.all(batch.map(lobbySnap));
+        return snaps.every((s) => s.lobby && s.lobby.players.length === 3);
+      }, 12000);
+      await startMatchFromLobby(batch[0]);
+      await waitFor(async () => {
+        const snaps = await Promise.all(batch.map(snap));
+        return snaps.every((s) => s.phase === 'playing' && s.humans.length >= 3);
+      }, 12000);
+      await Promise.all(batch.map(ensureAlive));
+      // Sample several times: every alive human must have cells on every client in the same snapshot.
+      let ok = true;
+      for (let sample = 0; sample < 8 && ok; sample++) {
+        const snaps = await Promise.all(batch.map(snap));
+        for (const s of snaps) {
+          for (const h of s.humans.filter((x) => x.alive)) {
+            if (!s.cells.some((c) => c.ownerId === h.id)) {
+              ok = false;
+              break;
+            }
+          }
+          if (!ok) break;
+        }
+        await steerAll(batch, 0.15);
+      }
+      if (!ok) glitchFails += 1;
+      console.log(`${ok ? 'PASS' : 'FAIL'} glitch-run ${run}/${GLITCH_RUNS}`);
+    } catch (err) {
+      glitchFails += 1;
+      console.log(`FAIL glitch-run ${run}/${GLITCH_RUNS} - ${err.message}`);
+    } finally {
+      for (const c of batch) await c.ctx.close().catch(() => {});
+    }
+  }
   check(
-    'unreachable Realtime falls back to solo with a notice',
-    fellBack && /unavailable/i.test(toastText),
-    `after ${Date.now() - started}ms, toast="${toastText}"`,
+    `cell-missing glitch absent across ${GLITCH_RUNS} runs`,
+    glitchFails === 0,
+    `failures=${glitchFails}/${GLITCH_RUNS}`,
   );
-  await ctx.close();
 
   await browser.close();
   const failed = results.filter((r) => !r.ok);
