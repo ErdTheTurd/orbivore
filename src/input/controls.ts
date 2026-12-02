@@ -11,6 +11,8 @@ export class Controls {
   private splitQueued = false;
   private ejectHeld = false;
   private ejectCooldown = 0;
+  private powerQueued: [boolean, boolean] = [false, false];
+  private powerBtns: HTMLElement[] = [];
 
   /** Mobile joystick */
   joyActive = false;
@@ -34,10 +36,11 @@ export class Controls {
     this.canvas = canvas;
   }
 
-  bindUi(splitBtn: HTMLElement, ejectBtn: HTMLElement, joyZone: HTMLElement): void {
+  bindUi(splitBtn: HTMLElement, ejectBtn: HTMLElement, joyZone: HTMLElement, powerBtns: HTMLElement[] = []): void {
     this.splitBtn = splitBtn;
     this.ejectBtn = ejectBtn;
     this.joyZone = joyZone;
+    this.powerBtns = powerBtns;
   }
 
   attach(): void {
@@ -54,9 +57,11 @@ export class Controls {
     this.ejectBtn?.addEventListener('pointerup', this.onEjectBtnUp);
     this.ejectBtn?.addEventListener('pointercancel', this.onEjectBtnUp);
     this.ejectBtn?.addEventListener('pointerleave', this.onEjectBtnUp);
+    for (const b of this.powerBtns) b.addEventListener('pointerdown', this.onPowerBtn);
   }
 
   detach(): void {
+    for (const b of this.powerBtns) b.removeEventListener('pointerdown', this.onPowerBtn);
     window.removeEventListener('keydown', this.onKeyDown);
     window.removeEventListener('keyup', this.onKeyUp);
     window.removeEventListener('blur', this.onFocusLost);
@@ -104,6 +109,14 @@ export class Controls {
     this.splitTouchId = e.pointerId;
   };
 
+  private onPowerBtn = (e: PointerEvent): void => {
+    if (!this.enabled) return;
+    e.preventDefault();
+    e.stopPropagation();
+    const slot = Number((e.currentTarget as HTMLElement).dataset.slot);
+    if (slot === 0 || slot === 1) this.powerQueued[slot] = true;
+  };
+
   private onEjectBtnDown = (e: PointerEvent): void => {
     if (!this.enabled) return;
     e.preventDefault();
@@ -130,6 +143,8 @@ export class Controls {
       e.preventDefault();
       this.ejectHeld = true;
     }
+    if (!e.repeat && (e.code === 'Digit1' || e.code === 'Numpad1')) this.powerQueued[0] = true;
+    if (!e.repeat && (e.code === 'Digit2' || e.code === 'Numpad2')) this.powerQueued[1] = true;
   };
 
   private onKeyUp = (e: KeyboardEvent): void => {
@@ -236,6 +251,10 @@ export class Controls {
     this.splitQueued = true;
   }
 
+  queuePower(slot: number): void {
+    if (slot === 0 || slot === 1) this.powerQueued[slot] = true;
+  }
+
   /**
    * Build intent for this tick.
    * worldAim is the pointer in world space; zoom + refRadiusWorld drive
@@ -282,6 +301,9 @@ export class Controls {
       this.ejectCooldown = 0.085;
     }
 
-    return { dirX, dirY, split, eject };
+    const [power0, power1] = this.powerQueued;
+    this.powerQueued = [false, false];
+
+    return { dirX, dirY, split, eject, power0, power1 };
   }
 }

@@ -1,7 +1,8 @@
 import { ARROWS, CELL_PALETTE, FONT_STACK, PAPER, PHYSICS, TEAM, VIRUS } from '../config';
 import { lerp } from '../math';
 import { splitBotLabel } from '../sim/names';
-import type { BeaconState, EjectileState } from '../sim/types';
+import type { BeaconState, EjectileState, OwnerPowers } from '../sim/types';
+import { MAGNET_RADIUS } from '../shop/catalog';
 import type { World } from '../sim/world';
 import { massToRadius } from '../sim/world';
 import { ownerBeacons } from '../net/protocol';
@@ -324,9 +325,13 @@ export class Renderer {
       displayMass: lerp(c.prevDisplayMass, c.displayMass, a),
     }));
     poses.sort((a, b) => a.displayMass - b.displayMass);
+    const powersBy = new Map<number, OwnerPowers>();
+    for (const o of world.owners) if (o.powers) powersBy.set(o.id, o.powers);
     for (const p of poses) {
       const r = massToRadius(p.displayMass);
       if (p.x + r < left || p.x - r > right || p.y + r < top || p.y - r > bottom) continue;
+      const pw = powersBy.get(p.cell.ownerId);
+      if (pw && pw.magnet > 0) this.drawMagnetRing(ctx, p.x, p.y, r, pw.magnet);
       this.jelly.drawCell(
         ctx,
         {
@@ -339,10 +344,12 @@ export class Renderer {
           mass: p.cell.mass,
         },
         true,
+        pw && pw.ghost > 0 ? 0.55 : 1,
       );
       if ((p.cell.spawnProtect ?? 0) > 0) {
         this.drawProtectRing(ctx, p.x, p.y, r, p.cell.spawnProtect);
       }
+      if (pw && pw.shield > 0) this.drawShieldRing(ctx, p.x, p.y, r, pw.shield);
     }
 
     this.drawMergeGhosts(ctx);
@@ -372,6 +379,51 @@ export class Renderer {
     ctx.setLineDash(this.reducedMotion ? [] : [7, 6]);
     ctx.beginPath();
     ctx.arc(x, y, r + 7 + (1 - t) * 4, 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.restore();
+  }
+
+  /** Bubble Shield: a wobbly teal outline with a paper highlight, fading out in the last second. */
+  private drawShieldRing(ctx: CanvasRenderingContext2D, x: number, y: number, r: number, left: number): void {
+    const fade = Math.min(1, left / 1);
+    const t = this.reducedMotion ? 0 : performance.now() / 1000;
+    const rr = r + 9;
+    ctx.save();
+    ctx.globalAlpha = 0.25 + 0.6 * fade;
+    ctx.strokeStyle = PAPER.teal;
+    ctx.lineWidth = 3.2;
+    ctx.beginPath();
+    const steps = 36;
+    for (let i = 0; i <= steps; i++) {
+      const a = (i / steps) * Math.PI * 2;
+      const wob = 1 + 0.025 * Math.sin(a * 3 + t * 2.2) + 0.015 * Math.sin(a * 5 - t * 1.6);
+      const px = x + Math.cos(a) * rr * wob;
+      const py = y + Math.sin(a) * rr * wob;
+      if (i === 0) ctx.moveTo(px, py);
+      else ctx.lineTo(px, py);
+    }
+    ctx.closePath();
+    ctx.stroke();
+    ctx.strokeStyle = PAPER.card;
+    ctx.lineWidth = 2.4;
+    ctx.lineCap = 'round';
+    ctx.beginPath();
+    ctx.arc(x, y, rr - 5, -2.5, -1.7);
+    ctx.stroke();
+    ctx.restore();
+  }
+
+  /** Magnet: faint dashed cornflower ring hinting at the pull reach. */
+  private drawMagnetRing(ctx: CanvasRenderingContext2D, x: number, y: number, r: number, left: number): void {
+    const fade = Math.min(1, left / 1);
+    ctx.save();
+    ctx.globalAlpha = 0.18 + 0.2 * fade;
+    ctx.strokeStyle = PAPER.cornflower;
+    ctx.lineWidth = 2;
+    ctx.setLineDash([10, 9]);
+    if (!this.reducedMotion) ctx.lineDashOffset = -(performance.now() / 40) % 19;
+    ctx.beginPath();
+    ctx.arc(x, y, r + MAGNET_RADIUS, 0, Math.PI * 2);
     ctx.stroke();
     ctx.restore();
   }

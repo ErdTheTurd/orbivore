@@ -111,4 +111,14 @@ export class Sfx {
   ui(): void {
     this.tone(520, 0.05, 'sine', 0.08, 640);
   }
+
+  /** Rising two-note pluck for a power-up firing. */
+  power(): void {
+    this.tone(380, 0.09, 'triangle', 0.12, 620);
+    this.tone(620, 0.12, 'sine', 0.08, 900);
+  }
+
+  coin(): void {
+    this.tone(880, 0.06, 'triangle', 0.08, 1180);
+  }
 }

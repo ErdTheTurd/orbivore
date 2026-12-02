@@ -175,6 +175,7 @@ export const PAPER = {
   vermilion: '#e0623d',
   danger: '#b8402a',
   cornflower: '#4f78b8',
+  teal: '#3c9a8a',
 } as const;
 
 export const COLORS = {
