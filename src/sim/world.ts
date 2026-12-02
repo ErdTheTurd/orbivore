@@ -21,11 +21,18 @@ export interface InputIntent {
   eject: boolean;
 }
 
+export const IDLE_INTENT: InputIntent = Object.freeze({
+  dirX: 0,
+  dirY: 0,
+  split: false,
+  eject: false,
+});
+
 function massToRadius(mass: number): number {
   return PHYSICS.radiusScale * Math.sqrt(Math.max(mass, 0.01));
 }
 
-function speedForMass(mass: number): number {
+export function speedForMass(mass: number): number {
   return PHYSICS.baseSpeed / Math.pow(Math.max(mass, 1), PHYSICS.speedMassExponent);
 }
 
@@ -43,6 +50,8 @@ export class World {
   owners: OwnerState[] = [];
   foodDebt = 0;
   events: SimEvent[] = [];
+  /** Target number of AI bots; multiplayer rooms shrink this as humans join. */
+  botTarget: number = PHYSICS.botCount;
 
   private playerOwnerId = 0;
 
@@ -238,21 +247,55 @@ export class World {
     return { x: mx / m, y: my / m, mass: m };
   }
 
+  get localOwnerId(): number {
+    return this.playerOwnerId;
+  }
+
+  setLocalOwner(ownerId: number): void {
+    this.playerOwnerId = ownerId;
+  }
+
   isPlayerAlive(): boolean {
     return this.playerCells().length > 0;
   }
 
+  ownerHasCells(ownerId: number): boolean {
+    return this.cells.some((c) => c.ownerId === ownerId);
+  }
+
+  isHuman(ownerId: number): boolean {
+    return this.owners.some((o) => o.id === ownerId && o.isPlayer);
+  }
+
+  humanCount(): number {
+    return this.owners.filter((o) => o.isPlayer).length;
+  }
+
+  /** Adds a human-controlled owner (no cell yet); call respawnOwner to place it. */
+  addHuman(name: string, sid: string): OwnerState {
+    const owner = this.createOwner(sanitizePlayerName(name), true, null);
+    owner.sid = sid;
+    return owner;
+  }
+
+  removeOwner(ownerId: number): void {
+    this.cells = this.cells.filter((c) => c.ownerId !== ownerId);
+    this.owners = this.owners.filter((o) => o.id !== ownerId);
+  }
+
   respawnPlayer(): void {
-    const owner = this.playerOwner();
+    this.respawnOwner(this.playerOwnerId);
+  }
+
+  respawnOwner(ownerId: number): void {
+    const owner = this.owners.find((o) => o.id === ownerId);
     if (!owner) return;
     owner.alive = true;
     owner.score = 0;
     owner.kills = 0;
     owner.timeAlive = 0;
-    // Clear leftover player cells just in case
+    // Clear leftover cells just in case
     this.cells = this.cells.filter((c) => c.ownerId !== owner.id);
-    const pc = this.playerCentroid();
-    void pc;
     const margin = 500;
     this.spawnOwnerCell(
       owner,
@@ -262,8 +305,8 @@ export class World {
     );
   }
 
-  /** Advance one fixed tick. Player intent applies to all player cells. */
-  step(intent: InputIntent): SimEvent[] {
+  /** Advance one fixed tick. Each human owner steers with its own intent (missing = idle). */
+  step(intents: ReadonlyMap<number, InputIntent>): SimEvent[] {
     this.events = [];
     this.tick++;
 
@@ -297,7 +340,7 @@ export class World {
       }
     }
 
-    this.applyMovement(intent);
+    this.applyMovement(intents);
     this.integrate();
     this.handleFood();
     this.handleEjectiles();
@@ -310,12 +353,14 @@ export class World {
     return this.events;
   }
 
-  private applyMovement(intent: InputIntent): void {
-    // Player
-    const pCells = this.playerCells();
-    if (pCells.length) {
-      if (intent.split) this.splitOwner(this.playerOwnerId, intent.dirX, intent.dirY);
-      if (intent.eject) this.ejectOwner(this.playerOwnerId, intent.dirX, intent.dirY);
+  private applyMovement(intents: ReadonlyMap<number, InputIntent>): void {
+    for (const owner of this.owners) {
+      if (!owner.isPlayer) continue;
+      const pCells = this.cells.filter((c) => c.ownerId === owner.id);
+      if (!pCells.length) continue;
+      const intent = intents.get(owner.id) ?? IDLE_INTENT;
+      if (intent.split) this.splitOwner(owner.id, intent.dirX, intent.dirY);
+      if (intent.eject) this.ejectOwner(owner.id, intent.dirX, intent.dirY);
       this.steerCells(pCells, intent.dirX, intent.dirY);
     }
 
@@ -559,6 +604,7 @@ export class World {
           this.events.push({
             type: 'eat',
             eaterId: eater.id,
+            eaterOwnerId: eater.ownerId,
             preyId: prey.id,
             massGained: prey.mass,
             x: prey.x,
@@ -665,10 +711,15 @@ export class World {
   }
 
   private maintainBots(): void {
-    const aliveCount = this.owners.filter(
-      (o) => !o.isPlayer && this.cells.some((c) => c.ownerId === o.id),
-    ).length;
-    const need = PHYSICS.botCount - aliveCount;
+    const liveBots = this.owners
+      .filter((o) => !o.isPlayer && this.cells.some((c) => c.ownerId === o.id))
+      .map((o) => ({ id: o.id, mass: this.cells.reduce((m, c) => (c.ownerId === o.id ? m + c.mass : m), 0) }));
+    const aliveCount = liveBots.length;
+    if (aliveCount > this.botTarget) {
+      liveBots.sort((a, b) => a.mass - b.mass);
+      for (const bot of liveBots.slice(0, aliveCount - this.botTarget)) this.removeOwner(bot.id);
+    }
+    const need = this.botTarget - aliveCount;
     for (let i = 0; i < need; i++) {
       const dead = this.owners.find(
         (o) => !o.isPlayer && !this.cells.some((c) => c.ownerId === o.id),
@@ -726,7 +777,7 @@ export class World {
   private splitOwner(ownerId: number, dirX: number, dirY: number): void {
     const cells = this.cells.filter((c) => c.ownerId === ownerId);
     if (cells.length >= PLAYER.maxCells) {
-      if (ownerId === this.playerOwnerId) {
+      if (this.isHuman(ownerId)) {
         this.events.push({ type: 'splitDenied', ownerId, reason: 'maxCells' });
       }
       return;
@@ -735,7 +786,7 @@ export class World {
       .filter((c) => c.mass >= PLAYER.splitMinMass)
       .sort((a, b) => b.mass - a.mass);
     if (!candidates.length) {
-      if (ownerId === this.playerOwnerId) {
+      if (this.isHuman(ownerId)) {
         this.events.push({ type: 'splitDenied', ownerId, reason: 'mass' });
       }
       return;
@@ -782,7 +833,7 @@ export class World {
       (c) => c.mass >= PLAYER.ejectMinMass && c.mass - PLAYER.ejectMass >= PLAYER.minMass,
     );
     if (!ready.length) {
-      if (ownerId === this.playerOwnerId) {
+      if (this.isHuman(ownerId)) {
         this.events.push({ type: 'ejectDenied', ownerId, reason: 'mass' });
       }
       return;
@@ -993,12 +1044,12 @@ export class World {
     return { dirX: dirX / l, dirY: dirY / l, split, eject };
   }
 
-  leaderboard(limit = 10): { name: string; mass: number; isPlayer: boolean }[] {
-    const map = new Map<number, { name: string; mass: number; isPlayer: boolean }>();
+  leaderboard(limit = 10): { ownerId: number; name: string; mass: number; isPlayer: boolean }[] {
+    const map = new Map<number, { ownerId: number; name: string; mass: number; isPlayer: boolean }>();
     for (const c of this.cells) {
       const cur = map.get(c.ownerId);
       if (cur) cur.mass += c.mass;
-      else map.set(c.ownerId, { name: c.name, mass: c.mass, isPlayer: c.isPlayer });
+      else map.set(c.ownerId, { ownerId: c.ownerId, name: c.name, mass: c.mass, isPlayer: c.isPlayer });
     }
     return [...map.values()].sort((a, b) => b.mass - a.mass).slice(0, limit);
   }
