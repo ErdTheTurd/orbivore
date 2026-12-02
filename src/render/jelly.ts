@@ -9,6 +9,9 @@ import { massToRadius } from '../sim/world';
 /** Enough verts for smooth AA outlines without looking polygonal. */
 const SEGMENTS = HAND_SEGMENTS;
 
+/** Cell outlines wobble more than pellets so the hand-drawn edge reads at normal zoom. */
+const CELL_WOBBLE = 2.1;
+
 export interface JellyBody {
   cellId: number;
   offsets: Float32Array;
@@ -108,7 +111,7 @@ export class JellySystem {
     ctx.lineJoin = 'round';
     ctx.lineCap = 'round';
 
-    traceHand(ctx, r, table, offsets);
+    traceHand(ctx, r, table, offsets, 0, SEGMENTS, CELL_WOBBLE);
     ctx.fillStyle = color;
     ctx.fill();
     ctx.strokeStyle = ink;
@@ -117,7 +120,7 @@ export class JellySystem {
 
     // Heavier pen pressure over one stretch of the rim: varied line weight, no per-segment strokes.
     const heavyFrom = (cell.id * 11) % SEGMENTS;
-    traceHand(ctx, r, table, offsets, heavyFrom, Math.floor(SEGMENTS * 0.26));
+    traceHand(ctx, r, table, offsets, heavyFrom, Math.floor(SEGMENTS * 0.26), CELL_WOBBLE);
     ctx.lineWidth = Math.max(4, r * 0.13);
     ctx.strokeStyle = shadeHex(color, 0.5);
     ctx.globalAlpha = alpha * 0.8;
@@ -125,12 +128,19 @@ export class JellySystem {
     ctx.globalAlpha = alpha;
 
     if (r > 14) {
-      ctx.beginPath();
-      ctx.arc(0, 0, r * 0.7, Math.PI * 1.1, Math.PI * 1.36);
       ctx.strokeStyle = mixHex(color, '#ffffff', 0.6);
       ctx.lineWidth = Math.max(2, r * 0.055);
       ctx.globalAlpha = alpha * 0.85;
+      ctx.beginPath();
+      ctx.arc(0, 0, r * 0.7, Math.PI * 1.1, Math.PI * 1.36);
       ctx.stroke();
+      if (r > 22) {
+        const a = Math.PI * 1.44;
+        ctx.beginPath();
+        ctx.moveTo(Math.cos(a) * r * 0.58, Math.sin(a) * r * 0.58);
+        ctx.lineTo(Math.cos(a + 0.16) * r * 0.8, Math.sin(a + 0.16) * r * 0.8);
+        ctx.stroke();
+      }
       ctx.globalAlpha = alpha;
     }
 
