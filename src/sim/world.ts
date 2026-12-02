@@ -462,6 +462,7 @@ export class World {
             eaterX: c.x,
             eaterY: c.y,
             eaterRadius: massToRadius(c.displayMass),
+            color: Math.floor(f.hue / 40) % 8,
           });
         }
       }
@@ -514,6 +515,7 @@ export class World {
             eaterX: c.x,
             eaterY: c.y,
             eaterRadius: massToRadius(c.displayMass),
+            color: e.color,
           });
         }
       }
@@ -610,15 +612,21 @@ export class World {
         if (d < er - pr * (1 - PHYSICS.eatOverlap)) {
           eaten.add(prey.id);
           eater.mass += prey.mass;
+          eater.displayMass = Math.min(eater.displayMass, eater.mass * 0.88);
           er = massToRadius(eater.mass);
           this.events.push({
             type: 'eat',
             eaterId: eater.id,
             eaterOwnerId: eater.ownerId,
             preyId: prey.id,
+            preyOwnerId: prey.ownerId,
             massGained: prey.mass,
             x: prey.x,
             y: prey.y,
+            preyMass: prey.mass,
+            preyColor: prey.color,
+            eaterX: eater.x,
+            eaterY: eater.y,
           });
           const preyOwner = this.owners.find((o) => o.id === prey.ownerId);
           const eaterOwner = this.owners.find((o) => o.id === eater.ownerId);

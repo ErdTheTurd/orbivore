@@ -20,7 +20,20 @@ export type RosterTuple = [
   kills: number,
   timeAlive: number,
 ];
-export type EventTuple = [kind: number, x: number, y: number, ownerId: number];
+/** Eat carries extra fields so every client can play the same swallow FX. */
+export type EventTuple =
+  | [kind: number, x: number, y: number, ownerId: number]
+  | [
+      kind: number,
+      x: number,
+      y: number,
+      ownerId: number,
+      eaterId: number,
+      preyMass: number,
+      preyColor: number,
+      eaterX: number,
+      eaterY: number,
+    ];
 
 export const EVENT_KIND = { eat: 0, virusPop: 1, death: 2 } as const;
 
@@ -121,8 +134,19 @@ export function rosterFor(world: World, sidOf: (ownerId: number) => string): Ros
 export function eventTuples(events: SimEvent[]): EventTuple[] {
   const out: EventTuple[] = [];
   for (const e of events) {
-    if (e.type === 'eat') out.push([EVENT_KIND.eat, q1(e.x), q1(e.y), e.eaterOwnerId]);
-    else if (e.type === 'virusPop') out.push([EVENT_KIND.virusPop, q1(e.x), q1(e.y), e.ownerId]);
+    if (e.type === 'eat') {
+      out.push([
+        EVENT_KIND.eat,
+        q1(e.x),
+        q1(e.y),
+        e.eaterOwnerId,
+        e.eaterId,
+        q2(e.preyMass),
+        e.preyColor | 0,
+        q1(e.eaterX),
+        q1(e.eaterY),
+      ]);
+    } else if (e.type === 'virusPop') out.push([EVENT_KIND.virusPop, q1(e.x), q1(e.y), e.ownerId]);
     else if (e.type === 'death') out.push([EVENT_KIND.death, q1(e.x), q1(e.y), e.ownerId]);
   }
   return out;

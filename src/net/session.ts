@@ -133,7 +133,10 @@ export class OnlineSession {
   async join(name: string): Promise<void> {
     this.name = name;
     const deadline = Date.now() + JOIN_TIMEOUT_MS;
-    for (let index = 1; index <= ROOM_POOL_SIZE; index++) {
+    // Tests can set window.__ORBIVORE_ROOM_START__ to skip stuck lower rooms in the shared pool.
+    const startRaw = (globalThis as { __ORBIVORE_ROOM_START__?: number }).__ORBIVORE_ROOM_START__;
+    const start = Math.max(1, Math.min(ROOM_POOL_SIZE, Number(startRaw) || 1));
+    for (let index = start; index <= ROOM_POOL_SIZE; index++) {
       if (Date.now() > deadline) break;
       const ch = supabase().channel(`${ROOM_CHANNEL_PREFIX}${index}`, {
         config: { broadcast: { self: false, ack: false }, presence: { key: this.sid } },
