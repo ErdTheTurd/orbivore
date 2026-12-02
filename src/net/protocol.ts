@@ -1,0 +1,120 @@
+import type { World } from '../sim/world';
+import type { BotPersonality, CellState, EjectileState, FoodState, SimEvent, VirusState } from '../sim/types';
+
+/*
+ * Compact wire format. Arrays instead of objects keep per-snapshot payloads small;
+ * positions are rounded to 0.1 world units and masses to 0.01.
+ */
+export type CellTuple = [id: number, ownerId: number, x: number, y: number, vx: number, vy: number, mass: number, displayMass: number];
+export type FoodTuple = [id: number, x: number, y: number, mass: number, hue: number];
+export type EjectTuple = [id: number, x: number, y: number, vx: number, vy: number, mass: number, color: number];
+export type VirusTuple = [id: number, x: number, y: number, mass: number];
+export type RosterTuple = [
+  ownerId: number,
+  sid: string,
+  name: string,
+  color: number,
+  personality: number,
+  isPlayer: number,
+  alive: number,
+  kills: number,
+  timeAlive: number,
+];
+export type EventTuple = [kind: number, x: number, y: number, ownerId: number];
+
+export const EVENT_KIND = { eat: 0, virusPop: 1, death: 2 } as const;
+
+export interface SnapshotMsg {
+  /** Host simulation tick. */
+  t: number;
+  /** Host session id. Clients ignore snapshots from anyone else. */
+  h: string;
+  c: CellTuple[];
+  r: RosterTuple[];
+  e: EjectTuple[];
+  /** Food added since the previous snapshot, and ids eaten since then. */
+  fa: FoodTuple[];
+  fr: number[];
+  ev: EventTuple[];
+  /** Present on resync and join snapshots: the complete food and virus sets. */
+  full?: { f: FoodTuple[]; v: VirusTuple[] };
+}
+
+export interface InputMsg {
+  s: string;
+  dx: number;
+  dy: number;
+}
+
+export type ActionKind = 'split' | 'eject' | 'respawn';
+
+export interface ActionMsg {
+  s: string;
+  a: ActionKind;
+}
+
+export interface PresenceMeta {
+  sid: string;
+  name: string;
+  joinedAt: number;
+}
+
+const PERSONALITIES: (BotPersonality | null)[] = [null, 'timid', 'hunter', 'opportunist'];
+
+export function personalityCode(p: BotPersonality | null): number {
+  const i = PERSONALITIES.indexOf(p);
+  return i < 0 ? 0 : i;
+}
+
+export function personalityFromCode(code: number): BotPersonality | null {
+  return PERSONALITIES[code] ?? null;
+}
+
+const q1 = (v: number): number => Math.round(v * 10) / 10;
+const q2 = (v: number): number => Math.round(v * 100) / 100;
+
+export function cellTuple(c: CellState): CellTuple {
+  return [c.id, c.ownerId, q1(c.x), q1(c.y), q1(c.vx), q1(c.vy), q2(c.mass), q2(c.displayMass)];
+}
+
+export function foodTuple(f: FoodState): FoodTuple {
+  return [f.id, q1(f.x), q1(f.y), q2(f.mass), Math.round(f.hue)];
+}
+
+export function ejectTuple(e: EjectileState): EjectTuple {
+  return [e.id, q1(e.x), q1(e.y), q1(e.vx), q1(e.vy), q2(e.mass), e.color];
+}
+
+export function virusTuple(v: VirusState): VirusTuple {
+  return [v.id, q1(v.x), q1(v.y), q2(v.mass)];
+}
+
+export function rosterFor(world: World, sidOf: (ownerId: number) => string): RosterTuple[] {
+  const out: RosterTuple[] = [];
+  for (const o of world.owners) {
+    const hasCells = world.ownerHasCells(o.id);
+    if (!o.isPlayer && !hasCells) continue;
+    out.push([
+      o.id,
+      sidOf(o.id),
+      o.name,
+      o.color,
+      personalityCode(o.personality),
+      o.isPlayer ? 1 : 0,
+      o.alive ? 1 : 0,
+      o.kills,
+      Math.round(o.timeAlive),
+    ]);
+  }
+  return out;
+}
+
+export function eventTuples(events: SimEvent[]): EventTuple[] {
+  const out: EventTuple[] = [];
+  for (const e of events) {
+    if (e.type === 'eat') out.push([EVENT_KIND.eat, q1(e.x), q1(e.y), e.eaterOwnerId]);
+    else if (e.type === 'virusPop') out.push([EVENT_KIND.virusPop, q1(e.x), q1(e.y), e.ownerId]);
+    else if (e.type === 'death') out.push([EVENT_KIND.death, q1(e.x), q1(e.y), e.ownerId]);
+  }
+  return out;
+}

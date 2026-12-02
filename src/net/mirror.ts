@@ -1,0 +1,371 @@
+import { PHYSICS, WORLD } from '../config';
+import { clamp } from '../math';
+import type { BotPersonality, CellState, EjectileState, FoodState, OwnerState, VirusState } from '../sim/types';
+import { massToRadius, speedForMass, World } from '../sim/world';
+import { NET } from './config';
+import {
+  personalityFromCode,
+  type CellTuple,
+  type EjectTuple,
+  type EventTuple,
+  type FoodTuple,
+  type RosterTuple,
+  type SnapshotMsg,
+  type VirusTuple,
+} from './protocol';
+
+const FRAME_BUFFER = 4;
+const EVENT_BUFFER = 96;
+
+interface Frame {
+  at: number;
+  tick: number;
+  cells: Map<number, CellTuple>;
+  eject: EjectTuple[];
+}
+
+interface Pose {
+  x: number;
+  y: number;
+  vx: number;
+  vy: number;
+}
+
+export interface RosterEntry {
+  ownerId: number;
+  sid: string;
+  name: string;
+  color: number;
+  personality: BotPersonality | null;
+  isPlayer: boolean;
+  alive: boolean;
+  kills: number;
+  timeAlive: number;
+}
+
+function lerp(a: number, b: number, t: number): number {
+  return a + (b - a) * t;
+}
+
+function stepPose(p: Pose, mass: number, dirX: number, dirY: number, dt: number): void {
+  const mag = Math.hypot(dirX, dirY);
+  const speedScale = mag < 0.04 ? 0 : Math.min(1, mag);
+  const nx = mag > 1e-4 ? dirX / mag : 0;
+  const ny = mag > 1e-4 ? dirY / mag : 0;
+  const k = Math.min(1, PHYSICS.friction * dt);
+  const spd = speedForMass(mass) * speedScale;
+  p.vx += (nx * spd - p.vx) * k;
+  p.vy += (ny * spd - p.vy) * k;
+  p.x += p.vx * dt;
+  p.y += p.vy * dt;
+  const r = massToRadius(mass);
+  p.x = clamp(p.x, r + WORLD.borderPadding, WORLD.width - r - WORLD.borderPadding);
+  p.y = clamp(p.y, r + WORLD.borderPadding, WORLD.height - r - WORLD.borderPadding);
+}
+
+/**
+ * Client-side view of a multiplayer room. Holds the last few host snapshots,
+ * the synced food and roster, and builds a display World for the renderer.
+ */
+export class RemoteMirror {
+  tick = 0;
+  private readonly mySid: string;
+  private frames: Frame[] = [];
+  private food = new Map<number, FoodState>();
+  private foodList: FoodState[] = [];
+  private foodDirty = true;
+  private viruses: VirusState[] = [];
+  private roster = new Map<number, RosterEntry>();
+  private pred = new Map<number, Pose>();
+  private events: EventTuple[] = [];
+  private readonly display = new World(1);
+
+  constructor(mySid: string) {
+    this.mySid = mySid;
+  }
+
+  hasSnapshot(): boolean {
+    return this.frames.length > 0;
+  }
+
+  localOwnerId(): number | undefined {
+    for (const r of this.roster.values()) if (r.sid === this.mySid) return r.ownerId;
+    return undefined;
+  }
+
+  localRoster(): RosterEntry | undefined {
+    const id = this.localOwnerId();
+    return id == null ? undefined : this.roster.get(id);
+  }
+
+  drainEvents(): EventTuple[] {
+    const out = this.events;
+    this.events = [];
+    return out;
+  }
+
+  applySnapshot(msg: SnapshotMsg, now: number): void {
+    if (msg.full) {
+      this.food.clear();
+      for (const f of msg.full.f) this.food.set(f[0], toFood(f));
+      this.viruses = msg.full.v.map(toVirus);
+    }
+    for (const f of msg.fa) this.food.set(f[0], toFood(f));
+    for (const id of msg.fr) this.food.delete(id);
+    if (msg.full || msg.fa.length || msg.fr.length) this.foodDirty = true;
+
+    this.roster = new Map<number, RosterEntry>();
+    for (const r of msg.r) {
+      const entry = toRoster(r);
+      this.roster.set(entry.ownerId, entry);
+    }
+
+    const cells = new Map<number, CellTuple>();
+    for (const c of msg.c) cells.set(c[0], c);
+    this.frames.push({ at: now, tick: msg.t, cells, eject: msg.e });
+    if (this.frames.length > FRAME_BUFFER) this.frames.shift();
+    this.tick = msg.t;
+
+    if (msg.ev.length) {
+      this.events.push(...msg.ev);
+      if (this.events.length > EVENT_BUFFER) this.events.splice(0, this.events.length - EVENT_BUFFER);
+    }
+    this.reconcilePrediction(cells);
+  }
+
+  /** Blend the local prediction toward the authoritative pose, extrapolated by the assumed lag. */
+  private reconcilePrediction(cells: Map<number, CellTuple>): void {
+    const mine = this.localOwnerId();
+    for (const id of this.pred.keys()) if (!cells.has(id)) this.pred.delete(id);
+    if (mine == null) return;
+    for (const c of cells.values()) {
+      if (c[1] !== mine) continue;
+      const tx = c[2] + c[4] * NET.predictionLeadSec;
+      const ty = c[3] + c[5] * NET.predictionLeadSec;
+      const p = this.pred.get(c[0]);
+      if (!p) {
+        this.pred.set(c[0], { x: tx, y: ty, vx: c[4], vy: c[5] });
+        continue;
+      }
+      const ex = tx - p.x;
+      const ey = ty - p.y;
+      if (Math.hypot(ex, ey) > NET.predictionSnapPx) {
+        p.x = tx;
+        p.y = ty;
+        p.vx = c[4];
+        p.vy = c[5];
+      } else {
+        p.x += ex * 0.3;
+        p.y += ey * 0.3;
+        p.vx += (c[4] - p.vx) * 0.3;
+        p.vy += (c[5] - p.vy) * 0.3;
+      }
+    }
+  }
+
+  /**
+   * Display world for this render frame. Remote entities are interpolated
+   * between the two snapshots that bracket `now - interpDelayMs`; the local
+   * player's cells follow the predicted pose instead.
+   */
+  buildDisplay(now: number, dt: number, dirX: number, dirY: number): World | null {
+    if (!this.frames.length) return null;
+    const { a, b, f } = this.pickFrames(now - NET.interpDelayMs);
+    const mine = this.localOwnerId();
+    const cells: CellState[] = [];
+
+    for (const cb of b.cells.values()) {
+      const ownerId = cb[1];
+      const entry = this.roster.get(ownerId);
+      const ca = a.cells.get(cb[0]);
+      const isMine = ownerId === mine;
+      let x: number;
+      let y: number;
+      let vx: number;
+      let vy: number;
+      if (isMine) {
+        let p = this.pred.get(cb[0]);
+        if (!p) {
+          p = { x: cb[2], y: cb[3], vx: cb[4], vy: cb[5] };
+          this.pred.set(cb[0], p);
+        }
+        stepPose(p, cb[6], dirX, dirY, dt);
+        x = p.x;
+        y = p.y;
+        vx = p.vx;
+        vy = p.vy;
+      } else {
+        x = ca ? lerp(ca[2], cb[2], f) : cb[2];
+        y = ca ? lerp(ca[3], cb[3], f) : cb[3];
+        vx = cb[4];
+        vy = cb[5];
+      }
+      const dm = ca ? lerp(ca[7], cb[7], f) : cb[7];
+      cells.push({
+        id: cb[0],
+        ownerId,
+        x,
+        y,
+        prevX: x,
+        prevY: y,
+        vx,
+        vy,
+        mass: cb[6],
+        displayMass: dm,
+        prevDisplayMass: dm,
+        color: entry?.color ?? 0,
+        name: entry?.name ?? 'Orb',
+        isPlayer: entry?.isPlayer ?? false,
+        personality: entry?.personality ?? null,
+        mergeTimer: 0,
+        age: 0,
+        boost: 0,
+      });
+    }
+
+    const ejectiles: EjectileState[] = [];
+    const prevEject = new Map(a.eject.map((e) => [e[0], e] as const));
+    for (const e of b.eject) {
+      const ea = prevEject.get(e[0]);
+      const x = ea ? lerp(ea[1], e[1], f) : e[1];
+      const y = ea ? lerp(ea[2], e[2], f) : e[2];
+      ejectiles.push({
+        id: e[0],
+        x,
+        y,
+        prevX: x,
+        prevY: y,
+        vx: e[3],
+        vy: e[4],
+        mass: e[5],
+        color: e[6],
+        age: 0,
+        alive: true,
+      });
+    }
+
+    if (this.foodDirty) {
+      this.foodList = [...this.food.values()];
+      this.foodDirty = false;
+    }
+
+    const d = this.display;
+    d.cells = cells;
+    d.food = this.foodList;
+    d.ejectiles = ejectiles;
+    d.viruses = this.viruses;
+    d.owners = this.ownersForDisplay();
+    d.setLocalOwner(mine ?? -1);
+    d.tick = b.tick;
+    return d;
+  }
+
+  private pickFrames(rt: number): { a: Frame; b: Frame; f: number } {
+    const fr = this.frames;
+    if (rt <= fr[0]!.at) return { a: fr[0]!, b: fr[0]!, f: 0 };
+    for (let i = fr.length - 2; i >= 0; i--) {
+      const a = fr[i]!;
+      if (a.at <= rt) {
+        const b = fr[i + 1]!;
+        const span = b.at - a.at || 1;
+        return { a, b, f: clamp((rt - a.at) / span, 0, 1) };
+      }
+    }
+    const last = fr[fr.length - 1]!;
+    return { a: last, b: last, f: 0 };
+  }
+
+  private ownersForDisplay(): OwnerState[] {
+    return [...this.roster.values()].map((r) => ({
+      id: r.ownerId,
+      name: r.name,
+      color: r.color,
+      isPlayer: r.isPlayer,
+      personality: r.personality,
+      alive: r.alive,
+      score: 0,
+      kills: r.kills,
+      timeAlive: r.timeAlive,
+      sid: r.sid || undefined,
+    }));
+  }
+
+  /** Builds a host world from the last snapshot, used when this client inherits the host role. */
+  buildHostWorld(): World {
+    const w = new World();
+    const last = this.frames[this.frames.length - 1];
+    w.tick = this.tick;
+    w.owners = this.ownersForDisplay();
+    let maxId = 0;
+    if (last) {
+      for (const cb of last.cells.values()) {
+        const entry = this.roster.get(cb[1]);
+        if (!entry) continue;
+        maxId = Math.max(maxId, cb[0]);
+        w.cells.push({
+          id: cb[0],
+          ownerId: cb[1],
+          x: cb[2],
+          y: cb[3],
+          prevX: cb[2],
+          prevY: cb[3],
+          vx: cb[4],
+          vy: cb[5],
+          mass: cb[6],
+          displayMass: cb[7],
+          prevDisplayMass: cb[7],
+          color: entry.color,
+          name: entry.name,
+          isPlayer: entry.isPlayer,
+          personality: entry.personality,
+          mergeTimer: 0,
+          age: 0,
+          boost: 0,
+        });
+      }
+      w.ejectiles = last.eject.map((e) => ({
+        id: e[0],
+        x: e[1],
+        y: e[2],
+        prevX: e[1],
+        prevY: e[2],
+        vx: e[3],
+        vy: e[4],
+        mass: e[5],
+        color: e[6],
+        age: 0,
+        alive: true,
+      }));
+      for (const e of w.ejectiles) maxId = Math.max(maxId, e.id);
+    }
+    w.food = [...this.food.values()].map((f) => ({ ...f }));
+    w.viruses = this.viruses.map((v) => ({ ...v }));
+    for (const f of w.food) maxId = Math.max(maxId, f.id);
+    for (const v of w.viruses) maxId = Math.max(maxId, v.id);
+    for (const o of w.owners) maxId = Math.max(maxId, o.id);
+    w.nextId = maxId + 1000;
+    return w;
+  }
+}
+
+function toFood(f: FoodTuple): FoodState {
+  return { id: f[0], x: f[1], y: f[2], mass: f[3], hue: f[4], alive: true };
+}
+
+function toVirus(v: VirusTuple): VirusState {
+  return { id: v[0], x: v[1], y: v[2], mass: v[3] };
+}
+
+function toRoster(r: RosterTuple): RosterEntry {
+  return {
+    ownerId: r[0],
+    sid: r[1],
+    name: r[2],
+    color: r[3],
+    personality: personalityFromCode(r[4]),
+    isPlayer: r[5] === 1,
+    alive: r[6] === 1,
+    kills: r[7],
+    timeAlive: r[8],
+  };
+}

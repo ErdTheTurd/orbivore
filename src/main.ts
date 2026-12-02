@@ -43,6 +43,7 @@ function mount(): void {
     <canvas id="game" aria-label="Orbivore arena"></canvas>
     <div class="hud" id="hud" hidden>
       <div class="mass-chip" id="massChip">Mass 0</div>
+      <div class="room-chip" id="roomChip" hidden></div>
       <button class="mute-btn" id="muteBtn" type="button" aria-label="Toggle mute">Sound Off</button>
       <div class="leaderboard" id="leaderboard">
         <h2>Leaders</h2>
@@ -66,11 +67,13 @@ function mount(): void {
         <p class="tagline">Eat. Grow. Don't get eaten.</p>
         <div class="nick-row">
           <input id="nickInput" maxlength="16" placeholder="Nickname" autocomplete="off" spellcheck="false" />
-          <button class="btn btn-primary" id="playBtn" type="button">Play</button>
+          <button class="btn btn-primary" id="playOnlineBtn" type="button">Play Online</button>
         </div>
+        <button class="btn btn-ghost solo-btn" id="playBtn" type="button">Solo</button>
         <p class="hints">
           Mouse to move · <kbd>Space</kbd> split · <kbd>W</kbd> eject · <kbd>F</kbd> FPS<br />
-          Avoid green thorns · Mobile: drag + on-screen buttons
+          Avoid green thorns · Mobile: drag + on-screen buttons<br />
+          Online rooms hold up to 12 players. No chat, no accounts, nothing stored.
         </p>
       </div>
     </section>
@@ -97,6 +100,8 @@ function mount(): void {
   const hud = app.querySelector<HTMLElement>('#hud')!;
   const nickInput = app.querySelector<HTMLInputElement>('#nickInput')!;
   const playBtn = app.querySelector<HTMLButtonElement>('#playBtn')!;
+  const playOnlineBtn = app.querySelector<HTMLButtonElement>('#playOnlineBtn')!;
+  const roomChip = app.querySelector<HTMLElement>('#roomChip')!;
   const respawnBtn = app.querySelector<HTMLButtonElement>('#respawnBtn')!;
   const menuBtn = app.querySelector<HTMLButtonElement>('#menuBtn')!;
   const muteBtn = app.querySelector<HTMLButtonElement>('#muteBtn')!;
@@ -140,7 +145,7 @@ function mount(): void {
   };
 
   let toastTimer = 0;
-  let lastToastAt = 0;
+  let lastToastAt = -Infinity;
   const showToast = (msg: string) => {
     const now = performance.now();
     if (now - lastToastAt < 900) return;
@@ -158,18 +163,36 @@ function mount(): void {
   };
 
   game.setHudCallback(() => {
+    const room = game.roomInfo();
+    roomChip.hidden = !room;
+    if (room) roomChip.textContent = `Room ${room.room} · ${room.players} online`;
     if (!game.world) return;
     const pc = game.world.playerCentroid();
     massChip.textContent = `Mass ${Math.floor(pc?.mass ?? 0)}`;
     if (!fpsChip.hidden) fpsChip.textContent = `${Math.round(game.renderer.fps)} FPS`;
-    const board = game.world.leaderboard(8);
+    const me = game.world.localOwnerId;
+    const full = game.world.leaderboard(999);
+    type Row = { ownerId: number; name: string; mass: number; rank: number | null };
+    let board: Row[] = full.slice(0, 8).map((r, i) => ({ ...r, rank: i + 1 }));
+    if (game.online) {
+      // Online, every human in the room stays on the board: outside the top eight, or dead at zero mass
+      const listed = new Set(full.map((r) => r.ownerId));
+      board = [
+        ...board,
+        ...full.slice(8).filter((r) => r.isPlayer).map((r) => ({ ...r, rank: full.indexOf(r) + 1 })),
+        ...game.world.owners
+          .filter((o) => o.isPlayer && !listed.has(o.id))
+          .map((o) => ({ ownerId: o.id, name: o.name, mass: 0, rank: null })),
+      ];
+    }
     leaderList.innerHTML = board
-      .map((row, i) => {
+      .map((row) => {
         const { base, botTag } = splitBotLabel(row.name);
         const label = botTag
           ? `${escapeHtml(base)} <span class="bot-tag">${escapeHtml(botTag)}</span>`
           : escapeHtml(base);
-        return `<li class="${row.isPlayer ? 'you' : ''}"><span>${i + 1}. ${label}</span><span class="mass">${Math.floor(row.mass)}</span></li>`;
+        const rank = row.rank == null ? '–' : `${row.rank}.`;
+        return `<li class="${row.ownerId === me ? 'you' : ''}"><span>${rank} ${label}</span><span class="mass">${Math.floor(row.mass)}</span></li>`;
       })
       .join('');
   });
@@ -187,23 +210,56 @@ function mount(): void {
     game.sfx.ui();
   });
 
-  const beginPlay = async () => {
-    await unlockAudio();
-    const name = sanitizePlayerName(nickInput.value);
-    nickInput.value = name;
-    saveNick(name);
+  const enterPlay = () => {
     menuScreen.hidden = true;
     deathScreen.hidden = true;
     hud.hidden = false;
-    game.start(name);
     showTouch();
     focusPlay();
     game.sfx.ui();
   };
 
-  playBtn.addEventListener('click', () => void beginPlay());
+  const readName = async (): Promise<string> => {
+    await unlockAudio();
+    const name = sanitizePlayerName(nickInput.value);
+    nickInput.value = name;
+    saveNick(name);
+    return name;
+  };
+
+  const beginSolo = async () => {
+    const name = await readName();
+    game.start(name);
+    enterPlay();
+  };
+
+  let connecting = false;
+  const beginOnline = async () => {
+    if (connecting) return;
+    connecting = true;
+    const name = await readName();
+    playOnlineBtn.disabled = true;
+    playBtn.disabled = true;
+    playOnlineBtn.textContent = 'Connecting…';
+    try {
+      await game.startOnline(name);
+      enterPlay();
+    } catch {
+      game.start(name);
+      enterPlay();
+      showToast('Online play is unavailable. Playing solo.');
+    } finally {
+      connecting = false;
+      playOnlineBtn.disabled = false;
+      playBtn.disabled = false;
+      playOnlineBtn.textContent = 'Play Online';
+    }
+  };
+
+  playOnlineBtn.addEventListener('click', () => void beginOnline());
+  playBtn.addEventListener('click', () => void beginSolo());
   nickInput.addEventListener('keydown', (e) => {
-    if (e.key === 'Enter') void beginPlay();
+    if (e.key === 'Enter') void beginOnline();
   });
 
   respawnBtn.addEventListener('click', async () => {
@@ -251,7 +307,8 @@ function mount(): void {
 
   (window as unknown as { __orbivore: unknown }).__orbivore = {
     game,
-    beginPlay,
+    beginSolo,
+    beginOnline,
     getFps: () => game.renderer.fps,
     getFrameStats: () => game.renderer.frameStats(),
     getPhase: () => game.phase,

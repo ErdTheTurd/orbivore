@@ -65,6 +65,8 @@ export interface OwnerState {
   score: number;
   kills: number;
   timeAlive: number;
+  /** Anonymous per-session id for multiplayer humans; undefined for bots and offline play. */
+  sid?: string;
 }
 
 export interface WorldSnapshot {
@@ -83,7 +85,15 @@ export interface WorldSnapshot {
 }
 
 export type SimEvent =
-  | { type: 'eat'; eaterId: number; preyId: number; massGained: number; x: number; y: number }
+  | {
+      type: 'eat';
+      eaterId: number;
+      eaterOwnerId: number;
+      preyId: number;
+      massGained: number;
+      x: number;
+      y: number;
+    }
   | {
       type: 'eatFood';
       eaterId: number;

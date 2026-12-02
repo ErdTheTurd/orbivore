@@ -1,0 +1,33 @@
+import { PHYSICS } from '../config';
+
+/** Public, browser-safe Supabase project. The project is shared, so all channels are namespaced. */
+export const SUPABASE_URL = 'https://qhiddojozadcdafzaptx.supabase.co';
+export const SUPABASE_PUBLISHABLE_KEY = 'sb_publishable_CLr8K1b9RJwGGDkqMtnQYg__fYYarZa';
+
+export const ROOM_CHANNEL_PREFIX = 'orbivore:room:';
+export const ROOM_CAPACITY = 12;
+export const ROOM_POOL_SIZE = 40;
+export const JOIN_TIMEOUT_MS = 6000;
+
+export const NET = {
+  /** Host sends a snapshot every N simulation ticks (60 / 4 = 15 Hz). */
+  ticksPerSnapshot: 4,
+  /** Full food + viruses resync interval for late-joining or lossy clients. */
+  fullResyncMs: 15000,
+  /** Remote cells are drawn this far behind the newest snapshot for smooth motion. */
+  interpDelayMs: 100,
+  /** Rough one-way lag used to extrapolate the authoritative pose for local prediction. */
+  predictionLeadSec: 0.1,
+  /** Local prediction snaps (instead of easing) when the authoritative pose drifts this far. */
+  predictionSnapPx: 240,
+  /** Input resend cadence while steering changes, and heartbeat while idle. */
+  inputMinIntervalMs: 66,
+  inputHeartbeatMs: 250,
+  /** Host drops a remote direction that has not been refreshed for this long. */
+  inputStaleMs: 1500,
+} as const;
+
+/** Bots make room for humans: a lone player sees the full field, a full room only a few bots. */
+export function botTargetFor(humans: number): number {
+  return Math.max(6, PHYSICS.botCount - humans * 2);
+}

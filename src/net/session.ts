@@ -1,0 +1,355 @@
+import { createClient, type RealtimeChannel, type SupabaseClient } from '@supabase/supabase-js';
+import type { InputIntent, World } from '../sim/world';
+import type { SimEvent } from '../sim/types';
+import {
+  JOIN_TIMEOUT_MS,
+  NET,
+  ROOM_CAPACITY,
+  ROOM_CHANNEL_PREFIX,
+  ROOM_POOL_SIZE,
+  SUPABASE_PUBLISHABLE_KEY,
+  SUPABASE_URL,
+} from './config';
+import { RemoteMirror } from './mirror';
+import {
+  cellTuple,
+  ejectTuple,
+  eventTuples,
+  foodTuple,
+  rosterFor,
+  virusTuple,
+  type ActionKind,
+  type ActionMsg,
+  type EventTuple,
+  type FoodTuple,
+  type InputMsg,
+  type PresenceMeta,
+  type SnapshotMsg,
+} from './protocol';
+
+export interface PresenceUpdate {
+  hostSid: string;
+  joined: string[];
+  left: string[];
+  present: ReadonlyMap<string, PresenceMeta>;
+}
+
+export interface SessionCallbacks {
+  onPresence(update: PresenceUpdate): void;
+}
+
+const ACTION_QUEUE_CAP = 8;
+const EVENT_QUEUE_CAP = 96;
+
+function randomSid(): string {
+  const bytes = new Uint8Array(12);
+  crypto.getRandomValues(bytes);
+  return Array.from(bytes, (b) => b.toString(36).padStart(2, '0')).join('');
+}
+
+function round2(v: number): number {
+  return Math.round(v * 100) / 100;
+}
+
+function clampDir(v: number): number {
+  return Number.isFinite(v) ? Math.max(-1, Math.min(1, v)) : 0;
+}
+
+function electHost(present: ReadonlyMap<string, PresenceMeta>): string {
+  let best: PresenceMeta | null = null;
+  for (const m of present.values()) {
+    if (!best || m.joinedAt < best.joinedAt || (m.joinedAt === best.joinedAt && m.sid < best.sid)) best = m;
+  }
+  return best?.sid ?? '';
+}
+
+let client: SupabaseClient | null = null;
+
+function supabase(): SupabaseClient {
+  client ??= createClient(SUPABASE_URL, SUPABASE_PUBLISHABLE_KEY, {
+    auth: { persistSession: false, autoRefreshToken: false, detectSessionInUrl: false },
+    realtime: { params: { eventsPerSecond: 100 } },
+  });
+  return client;
+}
+
+/**
+ * One player's connection to a Realtime room. The oldest present player is the host
+ * and runs the simulation; everyone else sends inputs and renders host snapshots.
+ */
+export class OnlineSession {
+  readonly sid = randomSid();
+  readonly joinedAt = Date.now();
+  readonly mirror: RemoteMirror;
+  roomIndex = 0;
+
+  private channel: RealtimeChannel | null = null;
+  private tracked = false;
+  private present = new Map<string, PresenceMeta>();
+  private hostSidValue = '';
+  private readonly callbacks: SessionCallbacks;
+  private name = '';
+
+  private remoteDir = new Map<string, { dx: number; dy: number; at: number }>();
+  private actionQueue = new Map<string, ActionKind[]>();
+  private respawnQueue: string[] = [];
+  private pendingEvents: EventTuple[] = [];
+  private knownFood = new Set<number>();
+  private forceFull = true;
+  private lastFullAt = 0;
+  private lastSent = { dx: 0, dy: 0, at: 0 };
+
+  constructor(callbacks: SessionCallbacks) {
+    this.callbacks = callbacks;
+    this.mirror = new RemoteMirror(this.sid);
+  }
+
+  get isHost(): boolean {
+    return this.tracked && this.hostSidValue === this.sid;
+  }
+
+  get playerCount(): number {
+    return this.present.size;
+  }
+
+  presence(): ReadonlyMap<string, PresenceMeta> {
+    return this.present;
+  }
+
+  /** Probes rooms in order and joins the first one with space. Rejects when Realtime is unreachable. */
+  async join(name: string): Promise<void> {
+    this.name = name;
+    const deadline = Date.now() + JOIN_TIMEOUT_MS;
+    for (let index = 1; index <= ROOM_POOL_SIZE; index++) {
+      if (Date.now() > deadline) break;
+      const ch = supabase().channel(`${ROOM_CHANNEL_PREFIX}${index}`, {
+        config: { broadcast: { self: false, ack: false }, presence: { key: this.sid } },
+      });
+      const firstSync = this.wire(ch);
+      const subscribed = await subscribeWithin(ch, Math.max(500, deadline - Date.now()));
+      if (!subscribed) {
+        await supabase().removeChannel(ch);
+        throw new Error('Realtime subscribe failed');
+      }
+      await Promise.race([firstSync, delay(700)]);
+      if (Object.keys(ch.presenceState()).length >= ROOM_CAPACITY) {
+        await supabase().removeChannel(ch);
+        continue;
+      }
+      const status = await ch.track({ sid: this.sid, name, joinedAt: this.joinedAt } satisfies PresenceMeta);
+      if (status !== 'ok') {
+        await supabase().removeChannel(ch);
+        throw new Error(`Presence track failed: ${status}`);
+      }
+      this.channel = ch;
+      this.roomIndex = index;
+      this.tracked = true;
+      this.refreshPresence();
+      return;
+    }
+    throw new Error('No room with space');
+  }
+
+  async leave(): Promise<void> {
+    const ch = this.channel;
+    this.channel = null;
+    this.tracked = false;
+    this.present = new Map();
+    this.hostSidValue = '';
+    if (ch) {
+      await ch.untrack();
+      await supabase().removeChannel(ch);
+    }
+  }
+
+  private wire(ch: RealtimeChannel): Promise<void> {
+    ch.on('broadcast', { event: 'snap' }, ({ payload }) => this.onSnapshot(payload as SnapshotMsg));
+    ch.on('broadcast', { event: 'in' }, ({ payload }) => this.onInput(payload as InputMsg));
+    ch.on('broadcast', { event: 'act' }, ({ payload }) => this.onAction(payload as ActionMsg));
+    let resolveSync: () => void = () => {};
+    const firstSync = new Promise<void>((res) => {
+      resolveSync = res;
+    });
+    ch.on('presence', { event: 'sync' }, () => {
+      resolveSync();
+      if (this.channel === ch && this.tracked) this.refreshPresence();
+    });
+    return firstSync;
+  }
+
+  private refreshPresence(): void {
+    const ch = this.channel;
+    if (!ch) return;
+    const next = new Map<string, PresenceMeta>();
+    for (const metas of Object.values(ch.presenceState<PresenceMeta>())) {
+      const m = metas[0];
+      if (m?.sid) next.set(m.sid, { sid: m.sid, name: m.name, joinedAt: m.joinedAt });
+    }
+    if (this.tracked) next.set(this.sid, { sid: this.sid, name: this.name, joinedAt: this.joinedAt });
+    const joined = [...next.keys()].filter((k) => k !== this.sid && !this.present.has(k));
+    const left = [...this.present.keys()].filter((k) => !next.has(k));
+    const prevHost = this.hostSidValue;
+    this.present = next;
+    this.hostSidValue = electHost(next);
+    if (joined.length || left.length || prevHost !== this.hostSidValue) {
+      this.callbacks.onPresence({ hostSid: this.hostSidValue, joined, left, present: next });
+    }
+  }
+
+  private onSnapshot(msg: SnapshotMsg): void {
+    if (!msg || this.isHost) return;
+    if (this.hostSidValue && msg.h !== this.hostSidValue) return;
+    this.mirror.applySnapshot(msg, performance.now());
+  }
+
+  private onInput(msg: InputMsg): void {
+    if (!this.isHost || !msg || typeof msg.s !== 'string') return;
+    this.remoteDir.set(msg.s, { dx: clampDir(msg.dx), dy: clampDir(msg.dy), at: performance.now() });
+  }
+
+  private onAction(msg: ActionMsg): void {
+    if (!this.isHost || !msg || typeof msg.s !== 'string') return;
+    if (msg.a === 'respawn') {
+      this.respawnQueue.push(msg.s);
+      return;
+    }
+    if (msg.a !== 'split' && msg.a !== 'eject') return;
+    const q = this.actionQueue.get(msg.s) ?? [];
+    if (q.length < ACTION_QUEUE_CAP) q.push(msg.a);
+    this.actionQueue.set(msg.s, q);
+  }
+
+  /** Client: sends the sampled intent. Direction is throttled; split and eject are one-shot messages. */
+  sendIntent(intent: InputIntent): void {
+    if (!this.channel || this.isHost) return;
+    if (intent.split) this.sendAction('split');
+    if (intent.eject) this.sendAction('eject');
+    const now = performance.now();
+    const dx = round2(clampDir(intent.dirX));
+    const dy = round2(clampDir(intent.dirY));
+    const elapsed = now - this.lastSent.at;
+    const changed = Math.abs(dx - this.lastSent.dx) + Math.abs(dy - this.lastSent.dy) > 0.02;
+    if (!((changed && elapsed >= NET.inputMinIntervalMs) || elapsed >= NET.inputHeartbeatMs)) return;
+    this.lastSent = { dx, dy, at: now };
+    const payload: InputMsg = { s: this.sid, dx, dy };
+    void this.channel.send({ type: 'broadcast', event: 'in', payload });
+  }
+
+  sendAction(a: ActionKind): void {
+    if (!this.channel) return;
+    const payload: ActionMsg = { s: this.sid, a };
+    void this.channel.send({ type: 'broadcast', event: 'act', payload });
+  }
+
+  /** Host: latest remote intents keyed by owner id, with one-shot split/eject consumed for this tick. */
+  hostIntents(ownerBySid: ReadonlyMap<string, number>, now: number): Map<number, InputIntent> {
+    const out = new Map<number, InputIntent>();
+    for (const [sid, ownerId] of ownerBySid) {
+      const dir = this.remoteDir.get(sid);
+      const fresh = !!dir && now - dir.at < NET.inputStaleMs;
+      const queue = this.actionQueue.get(sid);
+      let split = false;
+      let eject = false;
+      if (queue?.length) {
+        const si = queue.indexOf('split');
+        if (si >= 0) {
+          split = true;
+          queue.splice(si, 1);
+        }
+        const ei = queue.indexOf('eject');
+        if (ei >= 0) {
+          eject = true;
+          queue.splice(ei, 1);
+        }
+      }
+      out.set(ownerId, {
+        dirX: fresh && dir ? dir.dx : 0,
+        dirY: fresh && dir ? dir.dy : 0,
+        split,
+        eject,
+      });
+    }
+    return out;
+  }
+
+  drainRespawns(): string[] {
+    const out = this.respawnQueue;
+    this.respawnQueue = [];
+    return out;
+  }
+
+  /** Host: called every tick so the next snapshot carries the room's events. */
+  recordEvents(events: SimEvent[]): void {
+    if (!events.length) return;
+    const tuples = eventTuples(events);
+    if (!tuples.length) return;
+    this.pendingEvents.push(...tuples);
+    if (this.pendingEvents.length > EVENT_QUEUE_CAP) {
+      this.pendingEvents.splice(0, this.pendingEvents.length - EVENT_QUEUE_CAP);
+    }
+  }
+
+  /** Host: next join or resync sends the complete food and virus sets. */
+  requestFullSync(): void {
+    this.forceFull = true;
+  }
+
+  /** Host: broadcasts the current world as a snapshot (food as diffs, or a full resync). */
+  broadcastSnapshot(world: World, now: number): void {
+    if (!this.channel || !this.isHost) return;
+    const full = this.forceFull || now - this.lastFullAt >= NET.fullResyncMs;
+
+    const sidByOwner = new Map<number, string>();
+    for (const o of world.owners) if (o.sid) sidByOwner.set(o.id, o.sid);
+    const sidOf = (ownerId: number) => sidByOwner.get(ownerId) ?? '';
+
+    const live = new Set<number>();
+    const fa: FoodTuple[] = [];
+    for (const f of world.food) {
+      live.add(f.id);
+      if (!full && !this.knownFood.has(f.id)) fa.push(foodTuple(f));
+    }
+    const fr: number[] = [];
+    if (!full) {
+      for (const id of this.knownFood) if (!live.has(id)) fr.push(id);
+    }
+
+    const msg: SnapshotMsg = {
+      t: world.tick,
+      h: this.sid,
+      c: world.cells.map(cellTuple),
+      r: rosterFor(world, sidOf),
+      e: world.ejectiles.map(ejectTuple),
+      fa: full ? [] : fa,
+      fr,
+      ev: this.pendingEvents,
+    };
+    if (full) {
+      msg.full = { f: world.food.map(foodTuple), v: world.viruses.map(virusTuple) };
+      this.lastFullAt = now;
+      this.forceFull = false;
+    }
+    this.knownFood = live;
+    this.pendingEvents = [];
+    void this.channel.send({ type: 'broadcast', event: 'snap', payload: msg });
+  }
+}
+
+function subscribeWithin(ch: RealtimeChannel, ms: number): Promise<boolean> {
+  return new Promise((resolve) => {
+    const timer = window.setTimeout(() => resolve(false), ms);
+    ch.subscribe((status) => {
+      if (status === 'SUBSCRIBED') {
+        window.clearTimeout(timer);
+        resolve(true);
+      } else if (status === 'CHANNEL_ERROR' || status === 'TIMED_OUT' || status === 'CLOSED') {
+        window.clearTimeout(timer);
+        resolve(false);
+      }
+    });
+  });
+}
+
+function delay(ms: number): Promise<void> {
+  return new Promise((res) => window.setTimeout(res, ms));
+}
