@@ -63,16 +63,27 @@ export const BOT_SUFFIX = ` ${BOT_TAG}`;
 
 const BOT_TAG_RE = /\[BOT\]/gi;
 
+/** Removes marker occurrences repeatedly so nested input like `[B[BOT]OT]` cannot reassemble a tag. */
+function stripBotTags(raw: string): string {
+  let s = raw;
+  let prev: string;
+  do {
+    prev = s;
+    s = s.replace(BOT_TAG_RE, '');
+  } while (s !== prev);
+  return s.replace(/\s+/g, ' ').trim();
+}
+
 /** Strip any player-typed [BOT] marker so humans can never impersonate bots. */
 export function sanitizePlayerName(raw: string): string {
-  let s = raw.replace(BOT_TAG_RE, '').replace(/\s+/g, ' ').trim();
+  let s = stripBotTags(raw);
   if (!s) s = 'Orb';
   return s.slice(0, 16);
 }
 
 /** Ensure a bot display name ends with " [BOT]". */
 export function formatBotDisplayName(base: string): string {
-  const cleaned = base.replace(BOT_TAG_RE, '').replace(/\s+/g, ' ').trim() || 'Bot';
+  const cleaned = stripBotTags(base) || 'Bot';
   return `${cleaned}${BOT_SUFFIX}`;
 }
 
