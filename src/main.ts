@@ -4,7 +4,7 @@ import '@fontsource/outfit/700.css';
 import '@fontsource/outfit/800.css';
 import './styles.css';
 
-import { Game } from './game';
+import { Game, type LobbyInfo } from './game';
 import { sanitizePlayerName, splitBotLabel } from './sim/names';
 
 const NICK_KEY = 'orbivore_nick';
@@ -77,6 +77,20 @@ function mount(): void {
         </p>
       </div>
     </section>
+    <section class="screen" id="lobbyScreen" hidden>
+      <div class="screen-card lobby-card">
+        <p class="lobby-kicker" id="lobbyRoom">Room</p>
+        <h2 class="lobby-title">Waiting room</h2>
+        <p class="tagline" id="lobbyBlurb">Humans gather here. Bots fill in when the match starts.</p>
+        <div class="lobby-timer" id="lobbyTimer" aria-live="polite">1:00</div>
+        <p class="lobby-count" id="lobbyCount">1 / 12</p>
+        <ul class="lobby-list" id="lobbyList"></ul>
+        <div class="actions lobby-actions">
+          <button class="btn btn-primary" id="startNowBtn" type="button">Start now</button>
+          <button class="btn btn-ghost" id="lobbyMenuBtn" type="button">Leave</button>
+        </div>
+      </div>
+    </section>
     <section class="screen" id="deathScreen" hidden>
       <div class="screen-card">
         <h2 class="death-title">Absorbed</h2>
@@ -96,6 +110,7 @@ function mount(): void {
 
   const canvas = app.querySelector<HTMLCanvasElement>('#game')!;
   const menuScreen = app.querySelector<HTMLElement>('#menuScreen')!;
+  const lobbyScreen = app.querySelector<HTMLElement>('#lobbyScreen')!;
   const deathScreen = app.querySelector<HTMLElement>('#deathScreen')!;
   const hud = app.querySelector<HTMLElement>('#hud')!;
   const nickInput = app.querySelector<HTMLInputElement>('#nickInput')!;
@@ -104,6 +119,12 @@ function mount(): void {
   const roomChip = app.querySelector<HTMLElement>('#roomChip')!;
   const respawnBtn = app.querySelector<HTMLButtonElement>('#respawnBtn')!;
   const menuBtn = app.querySelector<HTMLButtonElement>('#menuBtn')!;
+  const lobbyMenuBtn = app.querySelector<HTMLButtonElement>('#lobbyMenuBtn')!;
+  const startNowBtn = app.querySelector<HTMLButtonElement>('#startNowBtn')!;
+  const lobbyRoom = app.querySelector<HTMLElement>('#lobbyRoom')!;
+  const lobbyTimer = app.querySelector<HTMLElement>('#lobbyTimer')!;
+  const lobbyCount = app.querySelector<HTMLElement>('#lobbyCount')!;
+  const lobbyList = app.querySelector<HTMLUListElement>('#lobbyList')!;
   const muteBtn = app.querySelector<HTMLButtonElement>('#muteBtn')!;
   const massChip = app.querySelector<HTMLElement>('#massChip')!;
   const leaderList = app.querySelector<HTMLOListElement>('#leaderList')!;
@@ -199,8 +220,48 @@ function mount(): void {
 
   game.setToastCallback(showToast);
 
+  let lobbyListKey = '';
+  const renderLobby = (info: LobbyInfo | null) => {
+    if (!info) {
+      lobbyScreen.hidden = true;
+      lobbyListKey = '';
+      return;
+    }
+    lobbyScreen.hidden = false;
+    menuScreen.hidden = true;
+    deathScreen.hidden = true;
+    hud.hidden = true;
+    touchControls.classList.remove('visible');
+    lobbyRoom.textContent = `Room ${info.room}`;
+    const sec = Math.ceil(info.remainingMs / 1000);
+    lobbyTimer.textContent = formatTime(sec);
+    lobbyCount.textContent = `${info.players.length} / ${info.capacity}`;
+    const key = info.players.map((p) => `${p.sid}:${p.name}`).join('|');
+    if (key !== lobbyListKey) {
+      lobbyListKey = key;
+      lobbyList.innerHTML = info.players
+        .map(
+          (p) =>
+            `<li class="${p.you ? 'you' : ''}"><span>${escapeHtml(p.name)}</span>${
+              p.you ? '<span class="you-tag">you</span>' : ''
+            }</li>`,
+        )
+        .join('');
+    }
+  };
+
+  game.setLobbyCallback((info) => {
+    if (info) {
+      renderLobby(info);
+      return;
+    }
+    lobbyScreen.hidden = true;
+    if (game.phase === 'playing') enterPlay();
+  });
+
   game.setDeathCallback((stats) => {
     hud.hidden = true;
+    lobbyScreen.hidden = true;
     touchControls.classList.remove('visible');
     deathScreen.hidden = false;
     toastEl.classList.remove('show');
@@ -212,11 +273,31 @@ function mount(): void {
 
   const enterPlay = () => {
     menuScreen.hidden = true;
+    lobbyScreen.hidden = true;
     deathScreen.hidden = true;
     hud.hidden = false;
     showTouch();
     focusPlay();
     game.sfx.ui();
+  };
+
+  const enterLobby = () => {
+    menuScreen.hidden = true;
+    deathScreen.hidden = true;
+    hud.hidden = true;
+    touchControls.classList.remove('visible');
+    renderLobby(game.lobbyInfo());
+    game.sfx.ui();
+  };
+
+  const backToMenu = () => {
+    deathScreen.hidden = true;
+    lobbyScreen.hidden = true;
+    menuScreen.hidden = false;
+    hud.hidden = true;
+    touchControls.classList.remove('visible');
+    game.returnToMenu();
+    game.showMenuPreview();
   };
 
   const readName = async (): Promise<string> => {
@@ -243,7 +324,8 @@ function mount(): void {
     playOnlineBtn.textContent = 'Connecting…';
     try {
       await game.startOnline(name);
-      enterPlay();
+      if (game.phase === 'lobby') enterLobby();
+      else enterPlay();
     } catch {
       game.start(name);
       enterPlay();
@@ -262,6 +344,12 @@ function mount(): void {
     if (e.key === 'Enter') void beginOnline();
   });
 
+  startNowBtn.addEventListener('click', async () => {
+    await unlockAudio();
+    game.requestStartNow();
+    game.sfx.ui();
+  });
+
   respawnBtn.addEventListener('click', async () => {
     await unlockAudio();
     deathScreen.hidden = true;
@@ -272,14 +360,8 @@ function mount(): void {
     game.sfx.ui();
   });
 
-  menuBtn.addEventListener('click', () => {
-    deathScreen.hidden = true;
-    menuScreen.hidden = false;
-    hud.hidden = true;
-    touchControls.classList.remove('visible');
-    game.returnToMenu();
-    game.showMenuPreview();
-  });
+  menuBtn.addEventListener('click', () => backToMenu());
+  lobbyMenuBtn.addEventListener('click', () => backToMenu());
 
   muteBtn.addEventListener('click', async () => {
     await unlockAudio();
@@ -294,6 +376,11 @@ function mount(): void {
     if (game.phase !== 'playing' && game.phase !== 'dead') return;
     fpsChip.hidden = !fpsChip.hidden;
   });
+
+  // Keep lobby timer text fresh even between presence events.
+  window.setInterval(() => {
+    if (game.phase === 'lobby') renderLobby(game.lobbyInfo());
+  }, 250);
 
   document.addEventListener(
     'touchmove',
@@ -314,6 +401,9 @@ function mount(): void {
     getPhase: () => game.phase,
     getMass: () => game.world?.playerCentroid()?.mass ?? 0,
     getLeaderboard: () => game.world?.leaderboard(10) ?? [],
+    getLobby: () => game.lobbyInfo(),
+    startNow: () => game.requestStartNow(),
+    shortenLobby: (ms: number) => game.shortenLobby(ms),
     split: () => game.controls.queueSplit(),
     forceEjectBurst: () => {
       (game.controls as unknown as { ejectHeld: boolean }).ejectHeld = true;
