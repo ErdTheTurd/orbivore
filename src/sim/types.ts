@@ -95,9 +95,14 @@ export type SimEvent =
       eaterId: number;
       eaterOwnerId: number;
       preyId: number;
+      preyOwnerId: number;
       massGained: number;
       x: number;
       y: number;
+      preyMass: number;
+      preyColor: number;
+      eaterX: number;
+      eaterY: number;
     }
   | {
       type: 'eatFood';
@@ -108,6 +113,7 @@ export type SimEvent =
       eaterX: number;
       eaterY: number;
       eaterRadius: number;
+      color: number;
     }
   | { type: 'split'; ownerId: number; parentId: number; childId: number }
   | {

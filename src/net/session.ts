@@ -142,12 +142,10 @@ export class OnlineSession {
     this.mode = mode;
     const prefix = mode === 'teams' ? TEAM_ROOM_CHANNEL_PREFIX : ROOM_CHANNEL_PREFIX;
     const deadline = Date.now() + JOIN_TIMEOUT_MS;
-    // Test hook: skip early rooms when the shared pool is mid-match (see multiplayer-check).
-    const startIndex = Math.max(
-      1,
-      Math.min(ROOM_POOL_SIZE, Number((globalThis as { __ORBIVORE_ROOM_START__?: number }).__ORBIVORE_ROOM_START__ ?? 1) || 1),
-    );
-    for (let index = startIndex; index <= ROOM_POOL_SIZE; index++) {
+    // Tests can set window.__ORBIVORE_ROOM_START__ to skip stuck lower rooms in the shared pool.
+    const startRaw = (globalThis as { __ORBIVORE_ROOM_START__?: number }).__ORBIVORE_ROOM_START__;
+    const start = Math.max(1, Math.min(ROOM_POOL_SIZE, Number(startRaw) || 1));
+    for (let index = start; index <= ROOM_POOL_SIZE; index++) {
       if (Date.now() > deadline) break;
       const ch = supabase().channel(`${prefix}${index}`, {
         config: { broadcast: { self: false, ack: false }, presence: { key: this.sid } },

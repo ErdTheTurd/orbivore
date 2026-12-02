@@ -38,6 +38,8 @@ async function openToLobby(browser, name, mode = 'ffa') {
   page.on('console', (m) => {
     if (m.type() === 'error') client.errors.push(`console: ${m.text()}`);
   });
+  // Skip lower rooms that may be stuck in a prior playing match on the shared project.
+  await page.addInitScript(() => { window.__ORBIVORE_ROOM_START__ = 30; });
   await page.goto(BASE, { waitUntil: 'load' });
   await page.waitForFunction(() => !!window.__orbivore, null, { timeout: 15000 });
   await page.evaluate((n) => {
@@ -56,6 +58,7 @@ async function openLateJoin(browser, name) {
   const page = await ctx.newPage();
   const client = { name, page, ctx, errors: [] };
   page.on('pageerror', (e) => client.errors.push(`pageerror: ${e.message}`));
+  await page.addInitScript(() => { window.__ORBIVORE_ROOM_START__ = 30; });
   await page.goto(BASE, { waitUntil: 'load' });
   await page.waitForFunction(() => !!window.__orbivore, null, { timeout: 15000 });
   await page.evaluate((n) => {
