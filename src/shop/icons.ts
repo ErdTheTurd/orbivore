@@ -1,5 +1,10 @@
 import type { PowerId } from './catalog';
 
+/** Lumpy biscuit crumb used next to every crumb amount. */
+export function crumbIconSvg(): string {
+  return `<svg class="crumb-ico" viewBox="0 0 32 32" aria-hidden="true"><path d="M7 14c1-5 6-8 11-7 5 0 8 4 8 9 1 5-3 9-8 9-4 1-8 0-10-3-2-2-2-5-1-8z" fill="#efb24a" stroke="#2b2622" stroke-width="2.2" stroke-linejoin="round"/><circle cx="13" cy="14" r="1.6" fill="#2b2622"/><circle cx="19" cy="12" r="1.3" fill="#2b2622"/><circle cx="18" cy="19" r="1.7" fill="#2b2622"/><circle cx="12" cy="20" r="1.1" fill="#2b2622"/><path d="M24 7l2-2M27 10l2-1" stroke="#2b2622" stroke-width="1.8" stroke-linecap="round"/></svg>`;
+}
+
 /** Hand-drawn SVG icons — organic strokes, limited palette, no glow/emoji. */
 export function powerIconSvg(id: PowerId): string {
   const ink = '#2b2622';

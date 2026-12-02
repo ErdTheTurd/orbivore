@@ -6,6 +6,20 @@ import './styles.css';
 
 import { CELL_PALETTE, FOOD, PHYSICS, TEAM, VIRUS, WORLD, type GameMode } from './config';
 import { Game, type LobbyInfo } from './game';
+import { POWER_BY_ID, POWER_SLOT_COUNT, POWERS, type PowerId } from './shop/catalog';
+import {
+  awardMatch,
+  buyCharge,
+  consumeCharge,
+  defaultWallet,
+  equipPower,
+  loadWallet,
+  matchLoadout,
+  saveWallet,
+  type CrumbWallet,
+} from './shop/crumbs';
+import { crumbIconSvg, powerIconSvg } from './shop/icons';
+import { isPowerId, MATCH_CHARGE_CAP } from './shop/runtime';
 import { sanitizePlayerName, splitBotLabel } from './sim/names';
 import { mountInkPanels } from './ui/ink';
 import { mountFavicon, wordmarkSvg } from './ui/wordmark';
@@ -54,6 +68,21 @@ function mount(): void {
       </div>
       <div class="fps-chip" id="fpsChip" hidden>60 FPS</div>
       <div class="toast" id="toast" role="status" aria-live="polite"></div>
+      <div class="power-hud" id="powerHud" hidden>
+        ${[0, 1]
+          .map(
+            (slot) => `<button class="power-slot" type="button" data-slot="${slot}" id="powerSlot${slot}" aria-label="Power ${slot + 1}">
+          <svg class="p-ring" viewBox="0 0 64 64" aria-hidden="true">
+            <circle class="p-ring-bg" cx="32" cy="32" r="27"/>
+            <circle class="p-ring-fg" cx="32" cy="32" r="27"/>
+          </svg>
+          <span class="p-ico"></span>
+          <kbd class="p-key">${slot + 1}</kbd>
+          <span class="p-count"></span>
+        </button>`,
+          )
+          .join('')}
+      </div>
     </div>
     <div class="touch-controls" id="touchControls">
       <div class="joy-zone" id="joyZone">
@@ -90,11 +119,31 @@ function mount(): void {
           <button class="btn btn-primary" id="playOnlineBtn" type="button">Play Online</button>
         </div>
         <button class="btn btn-ghost solo-btn" id="playBtn" type="button">Solo</button>
+        <div class="menu-shop-row">
+          <span class="crumb-chip" id="menuCrumbs" title="Crumbs">${crumbIconSvg()}<b>0</b></span>
+          <span class="menu-loadout" id="menuLoadout" aria-label="Equipped powers"></span>
+          <button class="btn btn-ghost shop-btn" id="shopBtn" type="button">Shop</button>
+        </div>
         <p class="hints">
-          Mouse to move · <kbd>Space</kbd> split · <kbd>W</kbd> eject · <kbd>F</kbd> FPS<br />
-          Steer clear of ink burs · Mobile: drag + on-screen buttons<br />
-          Online rooms hold up to 12 players. No chat, no accounts, nothing stored.
+          Mouse to move · <kbd>Space</kbd> split · <kbd>W</kbd> eject<br />
+          <kbd>1</kbd> <kbd>2</kbd> powers · <kbd>F</kbd> FPS · Steer clear of ink burs<br />
+          Mobile: drag + on-screen buttons<br />
+          Online rooms hold up to 12 players. No chat, no accounts. Crumbs stay on this device.
         </p>
+      </div>
+    </section>
+    <section class="screen shop-screen" id="shopScreen" hidden>
+      <div class="screen-card shop-card" data-ink="menu" data-ink-seed="67">
+        <div class="shop-head">
+          <h2 class="shop-title">Power Shop</h2>
+          <span class="crumb-chip" id="shopCrumbs" title="Crumbs">${crumbIconSvg()}<b>0</b></span>
+        </div>
+        <p class="tagline shop-sub">Earn crumbs each match. Buy charges, then equip two.</p>
+        <div class="shop-slots" id="shopSlots"></div>
+        <ul class="shop-list" id="shopList"></ul>
+        <div class="actions">
+          <button class="btn btn-primary" id="shopBackBtn" type="button">Back</button>
+        </div>
       </div>
     </section>
     <section class="screen" id="lobbyScreen" hidden>
@@ -120,6 +169,7 @@ function mount(): void {
           <div class="stat"><span class="label">Kills</span><span class="value" id="statKills">0</span></div>
           <div class="stat"><span class="label">Time</span><span class="value" id="statTime">0:00</span></div>
         </div>
+        <p class="crumbs-earned" id="crumbsEarned">${crumbIconSvg()}<span id="crumbsEarnedText">+0 crumbs</span></p>
         <div class="actions">
           <button class="btn btn-primary" id="respawnBtn" type="button">Respawn</button>
           <button class="btn btn-ghost" id="menuBtn" type="button">Menu</button>
@@ -161,6 +211,17 @@ function mount(): void {
   const statPeak = app.querySelector<HTMLElement>('#statPeak')!;
   const statKills = app.querySelector<HTMLElement>('#statKills')!;
   const statTime = app.querySelector<HTMLElement>('#statTime')!;
+  const shopScreen = app.querySelector<HTMLElement>('#shopScreen')!;
+  const shopBtn = app.querySelector<HTMLButtonElement>('#shopBtn')!;
+  const shopBackBtn = app.querySelector<HTMLButtonElement>('#shopBackBtn')!;
+  const shopList = app.querySelector<HTMLUListElement>('#shopList')!;
+  const shopSlots = app.querySelector<HTMLElement>('#shopSlots')!;
+  const menuCrumbs = app.querySelector<HTMLElement>('#menuCrumbs b')!;
+  const shopCrumbs = app.querySelector<HTMLElement>('#shopCrumbs b')!;
+  const menuLoadout = app.querySelector<HTMLElement>('#menuLoadout')!;
+  const crumbsEarnedText = app.querySelector<HTMLElement>('#crumbsEarnedText')!;
+  const powerHud = app.querySelector<HTMLElement>('#powerHud')!;
+  const powerSlots = [0, 1].map((i) => app.querySelector<HTMLButtonElement>(`#powerSlot${i}`)!);
 
   nickInput.value = loadNick();
   canvas.tabIndex = -1;
@@ -173,8 +234,189 @@ function mount(): void {
   resize();
   window.addEventListener('resize', resize);
 
-  game.controls.bindUi(splitBtn, ejectBtn, joyZone);
+  game.controls.bindUi(splitBtn, ejectBtn, joyZone, powerSlots);
   game.showMenuPreview();
+
+  let wallet: CrumbWallet = loadWallet();
+  game.setLoadoutSource(() => {
+    const l = matchLoadout(wallet);
+    return { l, n: l.map((id) => (id ? Math.min(wallet.charges[id] ?? 0, MATCH_CHARGE_CAP) : 0)) };
+  });
+  game.setPowerSpentCallback((id) => {
+    consumeCharge(wallet, id);
+    renderWallet();
+  });
+
+  const renderWallet = () => {
+    menuCrumbs.textContent = String(wallet.crumbs);
+    shopCrumbs.textContent = String(wallet.crumbs);
+    menuLoadout.innerHTML = wallet.equipped
+      .map((id) =>
+        id
+          ? `<span class="mini-slot" title="${escapeHtml(POWER_BY_ID[id].name)}">${powerIconSvg(id)}</span>`
+          : '<span class="mini-slot empty"></span>',
+      )
+      .join('');
+    if (!shopScreen.hidden) renderShop(false);
+  };
+
+  const renderShop = (entering: boolean) => {
+    shopCrumbs.textContent = String(wallet.crumbs);
+    shopSlots.innerHTML = wallet.equipped
+      .map((id, slot) => {
+        const body = id
+          ? `<span class="slot-ico">${powerIconSvg(id)}</span><span class="slot-name">${escapeHtml(POWER_BY_ID[id].name)}</span><span class="slot-n">×${wallet.charges[id] ?? 0}</span>`
+          : '<span class="slot-ico empty"></span><span class="slot-name muted">Empty</span>';
+        return `<div class="shop-slot${id ? '' : ' is-empty'}" data-slot-view="${slot}"><kbd>${slot + 1}</kbd>${body}${
+          id ? `<button class="slot-clear" type="button" data-unequip="${slot}" aria-label="Unequip slot ${slot + 1}">×</button>` : ''
+        }</div>`;
+      })
+      .join('');
+    shopList.innerHTML = POWERS.map((def, i) => {
+      const owned = wallet.charges[def.id] ?? 0;
+      const broke = wallet.crumbs < def.price;
+      const equipBtns = Array.from({ length: POWER_SLOT_COUNT }, (_, slot) => {
+        const on = wallet.equipped[slot] === def.id;
+        return `<button class="equip-btn${on ? ' is-on' : ''}" type="button" data-equip="${def.id}" data-slot="${slot}" ${
+          owned < 1 ? 'disabled' : ''
+        } aria-pressed="${on}" aria-label="Equip ${escapeHtml(def.name)} in slot ${slot + 1}">${slot + 1}</button>`;
+      }).join('');
+      const tag = def.passive ? '<span class="p-tag">passive</span>' : def.onDeath ? '<span class="p-tag">on death</span>' : '';
+      return `<li class="shop-item" data-power="${def.id}" style="--i:${i}">
+        <span class="item-ico">${powerIconSvg(def.id)}</span>
+        <span class="item-text"><b>${escapeHtml(def.name)}</b>${tag}<small>${escapeHtml(def.blurb)}</small></span>
+        <span class="item-owned" title="Charges owned">×${owned}</span>
+        <span class="item-actions">
+          <button class="buy-btn" type="button" data-buy="${def.id}" ${broke ? 'disabled' : ''}>${crumbIconSvg()}${def.price}</button>
+          <span class="equip-pair">${equipBtns}</span>
+        </span>
+      </li>`;
+    }).join('');
+    if (entering) {
+      shopList.classList.remove('is-entering');
+      void shopList.offsetWidth;
+      shopList.classList.add('is-entering');
+      window.setTimeout(() => shopList.classList.remove('is-entering'), 900);
+    }
+  };
+
+  const doBuy = (id: PowerId): boolean => {
+    const res = buyCharge(wallet, id);
+    if (res.ok) {
+      // Fresh buys drop into an empty slot so the first purchase is ready to play.
+      if (!wallet.equipped.includes(id)) {
+        const free = wallet.equipped.indexOf(null);
+        if (free >= 0) equipPower(wallet, free, id);
+      }
+      game.sfx.coin();
+    } else {
+      showToast(res.reason === 'broke' ? 'Not enough crumbs' : 'Cannot buy that');
+    }
+    renderWallet();
+    renderShop(false);
+    return res.ok;
+  };
+
+  const doEquip = (slot: number, id: PowerId | null): boolean => {
+    const unequip = id != null && wallet.equipped[slot] === id;
+    const res = equipPower(wallet, slot, unequip ? null : id);
+    if (res.ok) game.sfx.ui();
+    renderWallet();
+    renderShop(false);
+    return res.ok;
+  };
+
+  shopList.addEventListener('click', (e) => {
+    const t = (e.target as HTMLElement).closest<HTMLButtonElement>('button');
+    if (!t || t.disabled) return;
+    if (t.dataset.buy && isPowerId(t.dataset.buy)) doBuy(t.dataset.buy);
+    else if (t.dataset.equip && isPowerId(t.dataset.equip)) doEquip(Number(t.dataset.slot), t.dataset.equip);
+  });
+  shopSlots.addEventListener('click', (e) => {
+    const t = (e.target as HTMLElement).closest<HTMLButtonElement>('button[data-unequip]');
+    if (!t) return;
+    equipPower(wallet, Number(t.dataset.unequip), null);
+    game.sfx.ui();
+    renderWallet();
+    renderShop(false);
+  });
+
+  const openShop = () => {
+    if (game.phase !== 'menu') return;
+    renderShop(true);
+    menuScreen.hidden = true;
+    shopScreen.hidden = false;
+    game.sfx.ui();
+  };
+  const closeShop = () => {
+    shopScreen.hidden = true;
+    if (game.phase === 'menu') menuScreen.hidden = false;
+    renderWallet();
+  };
+  shopBtn.addEventListener('click', () => void game.sfx.unlock().then(openShop));
+  shopBackBtn.addEventListener('click', closeShop);
+  window.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape' && !shopScreen.hidden) closeShop();
+  });
+  renderWallet();
+
+  /** Per-slot cache so the HUD only touches the DOM when something visible changes. */
+  const slotView = [0, 1].map(() => ({ id: '' as string, count: '', cls: '', offset: '' }));
+  const RING_C = 2 * Math.PI * 27;
+  const syncPowerHud = () => {
+    const p = game.phase === 'playing' ? game.localPowers() : null;
+    const show = !!p && (p.loadout[0] != null || p.loadout[1] != null);
+    if (powerHud.hidden === show) powerHud.hidden = !show;
+    if (!show || !p) return;
+    for (let slot = 0; slot < POWER_SLOT_COUNT; slot++) {
+      const el = powerSlots[slot]!;
+      const view = slotView[slot]!;
+      const id = p.loadout[slot];
+      const def = isPowerId(id) ? POWER_BY_ID[id] : null;
+      if ((id ?? '') !== view.id) {
+        view.id = id ?? '';
+        el.querySelector('.p-ico')!.innerHTML = def ? powerIconSvg(def.id) : '';
+        el.title = def ? `${def.name} — ${def.blurb}` : 'Empty slot';
+        el.setAttribute('aria-label', def ? `${def.name} (key ${slot + 1})` : `Empty slot ${slot + 1}`);
+      }
+      const charges = p.charges[slot] ?? 0;
+      let cls = 'power-slot';
+      let frac = 0;
+      let count = def ? `×${charges}` : '';
+      if (!def) cls += ' is-none';
+      else if (def.passive) {
+        cls += ' is-passive';
+        count = charges > 0 ? `×${charges}` : 'used';
+      } else if (def.onDeath) {
+        cls += p.rewindReady ? ' is-ready is-passive' : ' is-empty';
+        count = p.rewindReady ? 'ready' : `×${charges}`;
+      } else {
+        const timer = def.id === 'dash' || def.id === 'magnet' || def.id === 'shield' || def.id === 'ghost' || def.id === 'gulp' ? p[def.id] : 0;
+        const cd = p.cooldown[slot] ?? 0;
+        if (timer > 0) {
+          cls += ' is-active';
+          frac = timer / Math.max(0.01, def.duration);
+        } else if (cd > 0 && charges > 0) {
+          cls += ' is-cooling';
+          frac = cd / Math.max(0.01, def.cooldown);
+        } else if (charges < 1) cls += ' is-empty';
+        else cls += ' is-ready';
+      }
+      if (cls !== view.cls) {
+        view.cls = cls;
+        el.className = cls;
+      }
+      if (count !== view.count) {
+        view.count = count;
+        el.querySelector('.p-count')!.textContent = count;
+      }
+      const offset = (RING_C * (1 - Math.min(1, Math.max(0, frac)))).toFixed(1);
+      if (offset !== view.offset) {
+        view.offset = offset;
+        (el.querySelector('.p-ring-fg') as SVGCircleElement).style.strokeDashoffset = offset;
+      }
+    }
+  };
 
   const showTouch = () => {
     const coarse = matchMedia('(pointer: coarse)').matches || 'ontouchstart' in window;
@@ -212,6 +454,7 @@ function mount(): void {
     const room = game.roomInfo();
     roomChip.hidden = !room;
     if (room) roomChip.textContent = `Room ${room.room} · ${room.players} online`;
+    syncPowerHud();
     if (!game.world) return;
     const pc = game.world.playerCentroid();
     massChip.textContent = `Mass ${Math.floor(pc?.mass ?? 0)}`;
@@ -302,6 +545,7 @@ function mount(): void {
     if (game.phase === 'playing') enterPlay();
   });
 
+  let lastAward: { gained: number; rank: number } | null = null;
   game.setDeathCallback((stats) => {
     hud.hidden = true;
     lobbyScreen.hidden = true;
@@ -311,11 +555,17 @@ function mount(): void {
     statPeak.textContent = String(Math.floor(stats.peakMass));
     statKills.textContent = String(stats.kills);
     statTime.textContent = formatTime(stats.timeAlive);
+    const gained = awardMatch(wallet, stats.peakMass, stats.timeAlive, stats.rank);
+    lastAward = { gained, rank: stats.rank };
+    crumbsEarnedText.textContent = `+${gained} crumbs · rank ${stats.rank}`;
+    renderWallet();
+    powerHud.hidden = true;
     game.sfx.ui();
   });
 
   const enterPlay = () => {
     menuScreen.hidden = true;
+    shopScreen.hidden = true;
     lobbyScreen.hidden = true;
     deathScreen.hidden = true;
     hud.hidden = false;
@@ -336,11 +586,13 @@ function mount(): void {
   const backToMenu = () => {
     deathScreen.hidden = true;
     lobbyScreen.hidden = true;
+    shopScreen.hidden = true;
     menuScreen.hidden = false;
     hud.hidden = true;
     touchControls.classList.remove('visible');
     game.returnToMenu();
     game.showMenuPreview();
+    renderWallet();
   };
 
   const readName = async (): Promise<string> => {
@@ -504,6 +756,34 @@ function mount(): void {
       if (!game.world) return;
       game.world.cells = game.world.cells.filter((c) => !c.isPlayer);
     },
+    getWallet: (): CrumbWallet => JSON.parse(JSON.stringify(wallet)) as CrumbWallet,
+    setWallet: (next: Partial<CrumbWallet>) => {
+      const base = defaultWallet();
+      wallet = {
+        crumbs: Math.max(0, Math.floor(next.crumbs ?? wallet.crumbs)),
+        charges: { ...base.charges, ...wallet.charges, ...(next.charges ?? {}) },
+        equipped: (next.equipped ?? wallet.equipped).slice(0, POWER_SLOT_COUNT),
+      };
+      saveWallet(wallet);
+      wallet = loadWallet();
+      renderWallet();
+      return JSON.parse(JSON.stringify(wallet)) as CrumbWallet;
+    },
+    buyPower: (id: string) => (isPowerId(id) ? doBuy(id) : false),
+    equipPower: (slot: number, id: string | null) => {
+      if (id != null && !isPowerId(id)) return false;
+      const res = equipPower(wallet, slot, id);
+      renderWallet();
+      return res.ok;
+    },
+    openShop: () => openShop(),
+    closeShop: () => closeShop(),
+    getPowers: () => {
+      const p = game.localPowers();
+      return p ? JSON.parse(JSON.stringify(p)) : null;
+    },
+    activatePower: (slot: number) => game.activatePower(slot),
+    getLastAward: () => lastAward,
   };
 }
 
