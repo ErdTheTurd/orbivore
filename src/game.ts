@@ -1,14 +1,14 @@
 import { Sfx } from './audio/sfx';
 import { TICK_DT, TICK_HZ } from './config';
 import { Controls } from './input/controls';
-import { botTargetFor, NET } from './net/config';
-import { EVENT_KIND, type EventTuple } from './net/protocol';
+import { botTargetFor, LOBBY_REBROADCAST_MS, NET, ROOM_CAPACITY } from './net/config';
+import { EVENT_KIND, type EventTuple, type LobbyMsg } from './net/protocol';
 import { OnlineSession } from './net/session';
 import { Renderer } from './render/renderer';
 import type { SimEvent } from './sim/types';
 import { IDLE_INTENT, massToRadius, World, type InputIntent } from './sim/world';
 
-export type GamePhase = 'menu' | 'playing' | 'dead';
+export type GamePhase = 'menu' | 'lobby' | 'playing' | 'dead';
 
 export interface DeathStats {
   score: number;
@@ -21,6 +21,14 @@ export interface RoomInfo {
   room: number;
   players: number;
   hosting: boolean;
+}
+
+export interface LobbyInfo {
+  room: number;
+  players: { sid: string; name: string; you: boolean }[];
+  startsAt: number;
+  remainingMs: number;
+  capacity: number;
 }
 
 const ROOM_READY_TIMEOUT_MS = 5000;
@@ -40,16 +48,17 @@ export class Game {
   private onHud: (() => void) | null = null;
   private onDeath: ((stats: DeathStats) => void) | null = null;
   private onToast: ((msg: string) => void) | null = null;
+  private onLobby: ((info: LobbyInfo | null) => void) | null = null;
   private peakMass = 0;
   private deathStats: DeathStats | null = null;
   private reducedMotion = false;
 
   private session: OnlineSession | null = null;
   private hosting = false;
-  private nick = '';
   private hostTicks = 0;
   private pendingRespawn = false;
   private respawnSentAt = 0;
+  private lastLobbyBroadcastAt = 0;
 
   constructor(canvas: HTMLCanvasElement) {
     this.renderer = new Renderer(canvas);
@@ -68,6 +77,21 @@ export class Game {
     return { room: s.roomIndex, players: s.playerCount, hosting: s.isHost };
   }
 
+  lobbyInfo(): LobbyInfo | null {
+    const s = this.session;
+    if (!s || this.phase !== 'lobby' || s.matchPhase !== 'lobby') return null;
+    const players = [...s.presence().values()]
+      .sort((a, b) => a.joinedAt - b.joinedAt || (a.sid < b.sid ? -1 : 1))
+      .map((m) => ({ sid: m.sid, name: m.name, you: m.sid === s.sid }));
+    return {
+      room: s.roomIndex,
+      players,
+      startsAt: s.startsAt,
+      remainingMs: s.lobbyRemainingMs(),
+      capacity: ROOM_CAPACITY,
+    };
+  }
+
   setHudCallback(fn: () => void): void {
     this.onHud = fn;
   }
@@ -78,6 +102,10 @@ export class Game {
 
   setToastCallback(fn: (msg: string) => void): void {
     this.onToast = fn;
+  }
+
+  setLobbyCallback(fn: (info: LobbyInfo | null) => void): void {
+    this.onLobby = fn;
   }
 
   setReducedMotion(v: boolean): void {
@@ -104,8 +132,11 @@ export class Game {
   async startOnline(name: string): Promise<void> {
     this.dropSession();
     this.world = null;
-    this.nick = name;
-    const session = new OnlineSession({ onPresence: () => this.handlePresence() });
+    const session = new OnlineSession({
+      onPresence: () => this.handlePresence(),
+      onLobby: (msg) => this.handleLobbyMsg(msg),
+      onStartRequest: () => this.tryStartMatch('vote'),
+    });
     this.session = session;
     try {
       await session.join(name);
@@ -114,11 +145,29 @@ export class Game {
       this.dropSession();
       throw err;
     }
-    this.phase = 'playing';
-    this.peakMass = 0;
-    this.deathStats = null;
-    this.accum = 0;
-    this.controls.enabled = true;
+    if (session.matchPhase === 'playing' || this.phase === 'playing') {
+      this.enterPlaying();
+    } else {
+      this.phase = 'lobby';
+      this.controls.enabled = false;
+      this.peakMass = 0;
+      this.deathStats = null;
+      this.accum = 0;
+      this.emitLobby();
+    }
+  }
+
+  /** Any waiting player can press Start now; the host begins the match for everyone. */
+  requestStartNow(): void {
+    this.session?.requestStart();
+  }
+
+  /** Test hook: host shortens the shared lobby countdown. */
+  shortenLobby(ms: number): void {
+    const s = this.session;
+    if (!s?.isHost) return;
+    s.shortenLobby(ms);
+    this.emitLobby();
   }
 
   respawn(): void {
@@ -147,6 +196,7 @@ export class Game {
     this.phase = 'menu';
     this.controls.enabled = false;
     this.world = null;
+    this.onLobby?.(null);
   }
 
   /** Live arena under the flat menu card (bots only). */
@@ -205,46 +255,40 @@ export class Game {
           break;
         }
       }
-      // Interpolation alpha between the last completed tick and the next
+      // Sub-tick pose for rendering (interpolation between fixed steps)
       const alpha = this.reducedMotion ? 1 : Math.min(1, Math.max(0, this.accum / TICK_DT));
       this.renderer.setAlpha(alpha);
       this.renderer.update(this.world, dt);
       this.renderer.draw(this.world);
       this.onHud?.();
-    } else if (this.phase === 'menu' && this.world) {
-      // Advance bots under the menu card
+      return;
+    }
+
+    // Menu / death: keep the world animating under the overlay
+    if (this.world) {
       this.accum += dt;
       let steps = 0;
-      while (this.accum >= TICK_DT && steps < 3) {
+      while (this.accum >= TICK_DT && steps < TICK_HZ / 20) {
         this.world.step(new Map());
         this.accum -= TICK_DT;
         steps++;
       }
       const alpha = this.reducedMotion ? 1 : Math.min(1, Math.max(0, this.accum / TICK_DT));
       this.renderer.setAlpha(alpha);
-      this.renderer.camera.follow(2600, 2600, 90, this.renderer.width, this.renderer.height);
       this.renderer.update(this.world, dt);
       this.renderer.draw(this.world);
-    } else if (this.world) {
-      this.renderer.setAlpha(1);
-      this.renderer.update(this.world, dt);
-      this.renderer.draw(this.world);
-      this.onHud?.();
     } else {
       this.drawBackground();
     }
   }
 
   private drawBackground(): void {
-    this.renderer.background.draw(
-      this.renderer.ctx,
-      2600,
-      2600,
-      this.renderer.width,
-      this.renderer.height,
-      0.5,
-      this.renderer.dpr,
-    );
+    const r = this.renderer;
+    const ctx = r.ctx;
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    ctx.clearRect(0, 0, r.width, r.height);
+    ctx.fillStyle = '#f4f4f2';
+    ctx.fillRect(0, 0, r.width, r.height);
   }
 
   private sampleIntent(world: World | null, dt: number): InputIntent {
@@ -302,6 +346,8 @@ export class Game {
     this.session = null;
     this.hosting = false;
     this.pendingRespawn = false;
+    this.lastLobbyBroadcastAt = 0;
+    this.onLobby?.(null);
     if (s) void s.leave().catch(() => undefined);
   }
 
@@ -315,40 +361,107 @@ export class Game {
   }
 
   private roomReady(session: OnlineSession): boolean {
-    if (session.isHost) return !!this.world;
-    return session.mirror.localOwnerId() !== undefined;
+    if (session.matchPhase === 'lobby') return true;
+    if (session.matchPhase === 'playing') {
+      return session.isHost ? !!this.world : session.mirror.localOwnerId() !== undefined;
+    }
+    // Host may still be deciding; becoming host sets lobby synchronously via presence.
+    return this.phase === 'lobby' || this.phase === 'playing';
+  }
+
+  private handleLobbyMsg(msg: LobbyMsg): void {
+    if (msg.phase === 'playing') {
+      if (this.phase === 'lobby') {
+        this.phase = 'playing';
+        this.controls.enabled = false;
+        // Non-hosts drop the local decorative field; the host keeps the arena it just built.
+        if (!this.hosting) {
+          this.world = null;
+          this.accum = 0;
+        }
+        this.onLobby?.(null);
+      }
+      return;
+    }
+    if (this.phase === 'menu' || this.phase === 'lobby') {
+      this.phase = 'lobby';
+      this.controls.enabled = false;
+      this.emitLobby();
+    }
+  }
+
+  private emitLobby(): void {
+    this.onLobby?.(this.lobbyInfo());
+  }
+
+  private enterPlaying(): void {
+    this.phase = 'playing';
+    this.peakMass = 0;
+    this.deathStats = null;
+    this.accum = 0;
+    this.controls.enabled = true;
+    this.onLobby?.(null);
+    const pc = this.world?.playerCentroid();
+    if (pc) {
+      this.renderer.camera.snap(pc.x, pc.y, pc.mass, this.renderer.width, this.renderer.height);
+    }
   }
 
   private handlePresence(): void {
     const s = this.session;
     if (!s) return;
+
+    // Non-hosts already pruned the mirror inside session.refreshPresence.
+    // Refresh the lobby list whenever membership changes.
+    if (this.phase === 'lobby') this.emitLobby();
+
     if (s.isHost) {
       if (!this.hosting) this.becomeHost();
-      else this.reconcileHumans();
+      else if (s.matchPhase === 'playing') {
+        this.reconcileHumans();
+        // New joiner: push a full snapshot immediately so other humans appear within ~1s.
+        if (this.world) {
+          s.requestFullSync();
+          s.broadcastSnapshot(this.world, performance.now());
+        }
+      } else if (s.matchPhase === 'lobby') {
+        s.broadcastLobby();
+        this.emitLobby();
+        if (s.playerCount >= ROOM_CAPACITY) this.tryStartMatch('full');
+      }
     } else if (this.hosting) {
       this.hosting = false;
-      this.world = null;
+      if (s.matchPhase !== 'playing') this.world = null;
     }
   }
 
-  /** Takes over the simulation from the last snapshot, or starts a fresh room when no snapshot was seen. */
+  /** Takes over the simulation from the last snapshot, or continues/starts a lobby. */
   private becomeHost(): void {
     const s = this.session;
     if (!s) return;
     const mirror = s.mirror;
-    let world: World;
-    if (mirror.hasSnapshot()) {
-      world = mirror.buildHostWorld();
-    } else {
-      world = World.createFresh(this.nick);
-      const own = world.playerOwner();
-      if (own) own.sid = s.sid;
-    }
-    this.world = world;
     this.hosting = true;
     this.hostTicks = 0;
-    this.reconcileHumans();
-    s.requestFullSync();
+
+    if (mirror.hasSnapshot() || s.matchPhase === 'playing') {
+      const world = mirror.hasSnapshot() ? mirror.buildHostWorld() : World.createArena();
+      this.world = world;
+      s.matchPhase = 'playing';
+      this.reconcileHumans();
+      s.requestFullSync();
+      s.markPlaying();
+      if (this.phase !== 'playing' && this.phase !== 'dead') this.enterPlaying();
+      s.broadcastSnapshot(world, performance.now());
+      return;
+    }
+
+    // Lobby: keep an existing countdown across migration, or start a fresh one.
+    if (s.startsAt) s.adoptLobby(s.startsAt);
+    else s.beginLobby();
+    this.phase = 'lobby';
+    this.controls.enabled = false;
+    this.world = null;
+    this.emitLobby();
   }
 
   /** Host: keeps one human owner per present session and sizes the bot population to match. */
@@ -376,11 +489,81 @@ export class Game {
     if (changed) s.requestFullSync();
   }
 
+  private tryStartMatch(_reason: 'vote' | 'timer' | 'full'): void {
+    const s = this.session;
+    if (!s?.isHost || s.matchPhase !== 'lobby') return;
+    this.startMatch();
+  }
+
+  private startMatch(): void {
+    const s = this.session;
+    if (!s?.isHost) return;
+    const world = World.createArena();
+    this.world = world;
+    this.hosting = true;
+    this.hostTicks = 0;
+    this.accum = 0;
+    for (const meta of s.presence().values()) {
+      const owner = world.addHuman(meta.name, meta.sid);
+      world.respawnOwner(owner.id);
+    }
+    const self = world.owners.find((o) => o.sid === s.sid);
+    if (self) world.setLocalOwner(self.id);
+    world.botTarget = botTargetFor(world.humanCount());
+    s.markPlaying();
+    s.requestFullSync();
+    s.broadcastSnapshot(world, performance.now());
+    this.enterPlaying();
+  }
+
   private tickOnline(dt: number): void {
     const s = this.session;
     if (!s) return;
+    if (s.matchPhase === 'lobby' || this.phase === 'lobby') {
+      this.tickLobby(s, dt);
+      return;
+    }
     if (this.hosting && this.world) this.tickHost(s, this.world, dt);
     else this.tickClient(s, dt);
+  }
+
+  private tickLobby(s: OnlineSession, dt: number): void {
+    if (this.hosting && s.isHost && s.matchPhase === 'lobby') {
+      const now = Date.now();
+      if (now - this.lastLobbyBroadcastAt >= LOBBY_REBROADCAST_MS) {
+        s.broadcastLobby();
+        this.lastLobbyBroadcastAt = now;
+      }
+      if (s.playerCount >= ROOM_CAPACITY || s.lobbyRemainingMs(now) <= 0) {
+        this.tryStartMatch(s.playerCount >= ROOM_CAPACITY ? 'full' : 'timer');
+        return;
+      }
+      this.emitLobby();
+    } else if (this.phase === 'lobby') {
+      this.emitLobby();
+    }
+
+    // Decorative idle field under the lobby card (local only, not networked).
+    if (!this.world) {
+      this.world = World.createFresh(' ');
+      this.world.cells = this.world.cells.filter((c) => !c.isPlayer);
+      this.renderer.camera.snap(2600, 2600, 80, this.renderer.width || 1280, this.renderer.height || 720);
+    }
+    if (this.phase === 'lobby' && this.world && s.matchPhase === 'lobby') {
+      this.accum += dt;
+      let steps = 0;
+      while (this.accum >= TICK_DT && steps < TICK_HZ / 20) {
+        this.world.step(new Map());
+        this.accum -= TICK_DT;
+        steps++;
+      }
+      const alpha = this.reducedMotion ? 1 : Math.min(1, Math.max(0, this.accum / TICK_DT));
+      this.renderer.setAlpha(alpha);
+      this.renderer.update(this.world, dt);
+      this.renderer.draw(this.world);
+    } else {
+      this.drawBackground();
+    }
   }
 
   private tickHost(s: OnlineSession, world: World, dt: number): void {
@@ -439,6 +622,9 @@ export class Game {
     if (me) {
       if (me.alive) this.pendingRespawn = false;
       else if (this.phase === 'playing' && !this.pendingRespawn) this.endRound(me.kills, me.timeAlive);
+      if (this.phase === 'playing' && !this.controls.enabled && me.alive) {
+        this.controls.enabled = true;
+      }
     }
     if (this.pendingRespawn && now - this.respawnSentAt > RESPAWN_RESEND_MS) {
       s.sendAction('respawn');
