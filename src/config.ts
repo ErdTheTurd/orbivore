@@ -44,18 +44,19 @@ export const VIRUS = {
 export const PHYSICS = {
   /** radius = SCALE * sqrt(mass) */
   radiusScale: 4.2,
-  baseSpeed: 340,
-  speedMassExponent: 0.38,
+  /** Small cells move briskly; mass slowdown is gentle (classic genre). */
+  baseSpeed: 760,
+  speedMassExponent: 0.22,
   /**
    * Steer snap rate (1/s). High enough that velocity tracks the pointer with
    * almost no lag — classic genre feel, not floaty glide.
    */
-  friction: 26,
+  friction: 28,
   /**
-   * World-space pointer offset that maps to full speed. Closer = slower,
-   * farther = capped. Joystick already supplies 0–1 magnitude.
+   * Screen-space CSS px beyond the cell's on-screen radius where speed hits
+   * full. Independent of zoom — only slows when the cursor is nearly on the cell.
    */
-  pointerSpeedRadius: 170,
+  pointerFullSpeedMarginPx: 40,
   /** Soft leftover of split/eject launch (per tick multiplier). */
   splitDecay: 0.965,
   eatRatio: 1.18,

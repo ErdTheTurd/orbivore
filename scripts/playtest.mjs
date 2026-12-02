@@ -92,15 +92,19 @@ async function assertNoSmear(page, label) {
   }, label);
 }
 
-/** Cell should reach a fixed pointer target quickly without large overshoot. */
-async function measureSteer(page, mass, travel = 220) {
+/**
+ * Time-to-target in screen CSS px. Cursor is held a fixed screen distance ahead
+ * so zoom cannot hide sluggish world-space ramps. Expects no large overshoot.
+ */
+async function measureSteerScreen(page, mass, screenTravelPx) {
   return page.evaluate(
-    async ({ mass, travel }) => {
-      const w = window.__orbivore.game.world;
+    async ({ mass, screenTravelPx }) => {
+      const game = window.__orbivore.game;
+      const w = game.world;
+      const cam = game.renderer.camera;
       const keep = w.playerCells()[0];
       if (!keep) return { ok: false, reason: 'no-cell' };
       w.cells = w.cells.filter((c) => !c.isPlayer || c.id === keep.id);
-      // Push other cells / viruses far away (do not delete — later tests need viruses)
       for (const c of w.cells) {
         if (!c.isPlayer) {
           c.x = 4800;
@@ -111,10 +115,9 @@ async function measureSteer(page, mass, travel = 220) {
         v.x = 4700;
         v.y = 4700;
       }
-      const startX = 1400;
-      const startY = 1400;
-      const targetX = startX + travel;
-      const targetY = startY;
+
+      const startX = 1600;
+      const startY = 1600;
       keep.x = startX;
       keep.y = startY;
       keep.vx = 0;
@@ -123,14 +126,23 @@ async function measureSteer(page, mass, travel = 220) {
       keep.displayMass = mass;
       keep.mergeTimer = 0;
 
-      window.__orbivore.aimAt(targetX, targetY);
+      // Snap camera so screen↔world conversion is stable for the run
+      cam.snap(startX, startY, mass, game.renderer.width, game.renderer.height);
+      const zoom = Math.max(cam.zoom, 1e-4);
+      const worldTravel = screenTravelPx / zoom;
+      // Hold cursor a fixed screen offset ahead of the cell (tracks as it moves)
+      const cursorLeadWorld = screenTravelPx / zoom;
 
-      const reachR = 70;
+      const reachScreenPx = 48;
+      const reachWorld = reachScreenPx / zoom;
       let reachedAt = null;
       let maxOvershoot = 0;
       let peakSpeed = 0;
+      let peakScreenSpeed = 0;
       const started = performance.now();
-      const timeout = mass > 80 ? 5000 : 3200;
+      // Small cells: 400px ≈ 1s; large cells slower but still brisk
+      const limitMs = mass >= 100 ? (screenTravelPx <= 200 ? 1600 : 2800) : screenTravelPx <= 200 ? 700 : 1100;
+      const timeout = limitMs + 1500;
 
       await new Promise((resolve) => {
         const step = () => {
@@ -139,14 +151,21 @@ async function measureSteer(page, mass, travel = 220) {
             resolve();
             return;
           }
-          window.__orbivore.aimAt(targetX, targetY);
+          // Cursor stays screenTravelPx ahead of the cell on +X until close, then sits on the finish
+          const targetX = startX + worldTravel;
+          const targetY = startY;
+          const aimX = Math.min(c.x + cursorLeadWorld, targetX);
+          window.__orbivore.aimAt(aimX, targetY);
+
           const dist = Math.hypot(c.x - targetX, c.y - targetY);
+          const distScreen = dist * zoom;
           const speed = Math.hypot(c.vx, c.vy);
           peakSpeed = Math.max(peakSpeed, speed);
-          if (c.x > targetX) maxOvershoot = Math.max(maxOvershoot, c.x - targetX);
-          if (dist <= reachR && reachedAt == null) reachedAt = performance.now() - started;
+          peakScreenSpeed = Math.max(peakScreenSpeed, speed * zoom);
+          if (c.x > targetX) maxOvershoot = Math.max(maxOvershoot, (c.x - targetX) * zoom);
+          if (dist <= reachWorld && reachedAt == null) reachedAt = performance.now() - started;
           const elapsed = performance.now() - started;
-          if ((reachedAt != null && speed < 60) || elapsed > timeout) {
+          if ((reachedAt != null && speed < 80) || elapsed > timeout) {
             resolve();
             return;
           }
@@ -156,26 +175,27 @@ async function measureSteer(page, mass, travel = 220) {
       });
 
       const cell = w.playerCells()[0];
-      const finalDist = cell ? Math.hypot(cell.x - targetX, cell.y - targetY) : 9999;
-      // Snappy classic feel: small cells cover ~220u in under ~2.2s; large under ~4s.
-      const limitMs = mass > 80 ? 4000 : 2200;
+      const finalDist = cell ? Math.hypot(cell.x - (startX + worldTravel), cell.y - startY) * zoom : 9999;
       const ok =
         reachedAt != null &&
         reachedAt <= limitMs &&
-        maxOvershoot < 100 &&
-        finalDist < 140;
+        maxOvershoot < 90 &&
+        finalDist < 120;
       return {
         ok,
         mass,
-        travel,
+        screenTravelPx,
+        zoom,
+        worldTravel,
         reachedMs: reachedAt,
-        overshoot: maxOvershoot,
-        finalDist,
+        overshootPx: maxOvershoot,
+        finalDistPx: finalDist,
         peakSpeed,
+        peakScreenSpeed,
         limitMs,
       };
     },
-    { mass, travel },
+    { mass, screenTravelPx },
   );
 }
 
@@ -259,13 +279,17 @@ async function runDesktop() {
   log.push(`smear=${JSON.stringify(smear)}`);
   await page.screenshot({ path: path.join(OUT, 'orbivore-smear-after.png') });
 
-  // --- Steer: small + large mass reach pointer without overshoot ---
-  await parkSafe(page, 1400, 1400);
-  const steerSmall = await measureSteer(page, 18, 220);
-  log.push(`steerSmall=${JSON.stringify(steerSmall)}`);
+  // --- Steer: screen-space time-to-target at mass 15 / 200 ---
+  await parkSafe(page, 1600, 1600);
+  const steerM15_150 = await measureSteerScreen(page, 15, 150);
+  const steerM15_400 = await measureSteerScreen(page, 15, 400);
+  const steerM200_150 = await measureSteerScreen(page, 200, 150);
+  const steerM200_400 = await measureSteerScreen(page, 200, 400);
+  log.push(`steerM15_150=${JSON.stringify(steerM15_150)}`);
+  log.push(`steerM15_400=${JSON.stringify(steerM15_400)}`);
+  log.push(`steerM200_150=${JSON.stringify(steerM200_150)}`);
+  log.push(`steerM200_400=${JSON.stringify(steerM200_400)}`);
   await page.screenshot({ path: path.join(OUT, 'orbivore-steer-small.png') });
-  const steerLarge = await measureSteer(page, 160, 180);
-  log.push(`steerLarge=${JSON.stringify(steerLarge)}`);
   await page.screenshot({ path: path.join(OUT, 'orbivore-steer-large.png') });
   // Restore a virus near play area for the later pop check
   await page.evaluate(() => {
@@ -278,31 +302,34 @@ async function runDesktop() {
     }
   });
 
-  // Steer feel clip: dart to targets at small then large mass
+  // Steer feel clip: dart across the arena at small then large mass
   await parkSafe(page, 1000, 1000);
   await page.evaluate(() => {
+    const cam = window.__orbivore.game.renderer.camera;
     for (const c of window.__orbivore.game.world.playerCells()) {
-      c.mass = 22;
-      c.displayMass = 22;
+      c.mass = 15;
+      c.displayMass = 15;
       c.vx = 0;
       c.vy = 0;
     }
+    const pc = window.__orbivore.game.world.playerCentroid();
+    if (pc) cam.snap(pc.x, pc.y, 15, window.__orbivore.game.renderer.width, window.__orbivore.game.renderer.height);
   });
-  for (let i = 0; i < 55; i++) {
+  for (let i = 0; i < 60; i++) {
     await page.evaluate((i) => {
       const pc = window.__orbivore.game.world.playerCentroid();
       if (!pc) return;
-      if (i === 28) {
+      if (i === 30) {
         for (const c of window.__orbivore.game.world.playerCells()) {
-          c.mass = 140;
-          c.displayMass = 140;
+          c.mass = 200;
+          c.displayMass = 200;
         }
       }
-      const t = i / 5;
-      const rad = i < 28 ? 260 : 200;
-      window.__orbivore.aimAt(pc.x + Math.cos(t) * rad, pc.y + Math.sin(t * 1.15) * rad * 0.75);
+      const t = i / 4.5;
+      const rad = i < 30 ? 380 : 260;
+      window.__orbivore.aimAt(pc.x + Math.cos(t) * rad, pc.y + Math.sin(t * 1.1) * rad * 0.7);
     }, i);
-    await sleep(45);
+    await sleep(40);
   }
   await page.screenshot({ path: path.join(OUT, 'orbivore-steer-clip-frame.png') });
 
@@ -426,6 +453,7 @@ async function runDesktop() {
   await page.screenshot({ path: path.join(OUT, 'orbivore-split.png') });
 
   // Merge: pull pieces together and expire merge timers
+  // Clear pointer so snappy steering does not yank pieces apart mid-merge.
   await page.evaluate(() => {
     const cells = window.__orbivore.game.world.playerCells();
     if (cells.length < 2) return;
@@ -438,6 +466,10 @@ async function runDesktop() {
       c.vy = 0;
       c.mergeTimer = 0.02;
     }
+    window.__orbivore.game.controls.hasPointer = false;
+    window.__orbivore.game.controls.joyActive = false;
+    window.__orbivore.aimAt(cx, cy);
+    window.__orbivore.game.controls.hasPointer = false;
   });
   await sleep(1000);
   const afterMerge = await page.evaluate(() => window.__orbivore.game.world.playerCells().length);
@@ -562,10 +594,12 @@ async function runDesktop() {
     focusOk: focusTag === 'CANVAS' || focusTag === 'BODY',
     smearOk: !!smear.ok,
     smear,
-    steerSmallOk: !!steerSmall.ok,
-    steerLargeOk: !!steerLarge.ok,
-    steerSmall,
-    steerLarge,
+    steerSmallOk: !!steerM15_150.ok && !!steerM15_400.ok,
+    steerLargeOk: !!steerM200_150.ok && !!steerM200_400.ok,
+    steerM15_150,
+    steerM15_400,
+    steerM200_150,
+    steerM200_400,
     massGrew: afterEat.mass > 18,
     gulpParticles: eatFx.peak,
     ejectCount: eject.count,
@@ -678,8 +712,10 @@ const checks = [
   ['title narrow', desktop.titleNarrowOk],
   ['focus after play', desktop.focusOk],
   ['no canvas smear (dpr2)', desktop.smearOk],
-  ['steer small mass', desktop.steerSmallOk],
-  ['steer large mass', desktop.steerLargeOk],
+  ['steer mass15 @150px', !!desktop.steerM15_150?.ok],
+  ['steer mass15 @400px ≤1s', !!desktop.steerM15_400?.ok],
+  ['steer mass200 @150px', !!desktop.steerM200_150?.ok],
+  ['steer mass200 @400px', !!desktop.steerM200_400?.ok],
   ['mass grew / eating', desktop.massGrew],
   ['gulp particles', desktop.gulpParticles > 0],
   ['keyboard eject', desktop.ejectCount > 0],

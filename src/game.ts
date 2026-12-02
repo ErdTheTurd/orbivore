@@ -3,7 +3,7 @@ import { TICK_DT, TICK_HZ } from './config';
 import { Controls } from './input/controls';
 import { Renderer } from './render/renderer';
 import type { SimEvent } from './sim/types';
-import { World } from './sim/world';
+import { massToRadius, World } from './sim/world';
 
 export type GamePhase = 'menu' | 'playing' | 'dead';
 
@@ -141,7 +141,21 @@ export class Game {
           aimX = world.x;
           aimY = world.y;
         }
-        const intent = this.controls.sample(TICK_DT, pc?.x ?? 0, pc?.y ?? 0, aimX, aimY);
+        let refR = 20;
+        const pcs = this.world.playerCells();
+        if (pcs.length) {
+          refR = 0;
+          for (const c of pcs) refR = Math.max(refR, massToRadius(c.mass));
+        }
+        const intent = this.controls.sample(
+          TICK_DT,
+          pc?.x ?? 0,
+          pc?.y ?? 0,
+          aimX,
+          aimY,
+          this.renderer.camera.zoom,
+          refR,
+        );
         const events = this.world.step(intent);
         this.handleEvents(events);
         this.accum -= TICK_DT;

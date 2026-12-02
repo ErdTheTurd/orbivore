@@ -236,13 +236,19 @@ export class Controls {
     this.splitQueued = true;
   }
 
-  /** Build intent for this tick. worldAim is aim point in world space for desktop pointer steering. */
+  /**
+   * Build intent for this tick.
+   * worldAim is the pointer in world space; zoom + refRadiusWorld drive
+   * classic screen-space speed scaling (full speed just outside the cell).
+   */
   sample(
     dt: number,
     playerCx: number,
     playerCy: number,
     worldAimX: number,
     worldAimY: number,
+    zoom = 1,
+    refRadiusWorld = 20,
   ): InputIntent {
     this.ejectCooldown = Math.max(0, this.ejectCooldown - dt);
 
@@ -253,14 +259,17 @@ export class Controls {
       dirX = this.joyX;
       dirY = this.joyY;
     } else if (this.hasPointer) {
-      // Classic feel: speed scales with pointer distance up to a cap.
       const dx = worldAimX - playerCx;
       const dy = worldAimY - playerCy;
-      const dist = Math.hypot(dx, dy);
-      const scale = Math.min(1, dist / PHYSICS.pointerSpeedRadius);
-      if (dist > 1e-4) {
-        dirX = (dx / dist) * scale;
-        dirY = (dy / dist) * scale;
+      const worldDist = Math.hypot(dx, dy);
+      // Screen-space distance so zoom does not change when full speed kicks in
+      const screenDist = worldDist * Math.max(zoom, 1e-4);
+      const fullSpeedPx =
+        refRadiusWorld * Math.max(zoom, 1e-4) + PHYSICS.pointerFullSpeedMarginPx;
+      const scale = Math.min(1, screenDist / Math.max(fullSpeedPx, 1));
+      if (worldDist > 1e-4) {
+        dirX = (dx / worldDist) * scale;
+        dirY = (dy / worldDist) * scale;
       }
     }
 
