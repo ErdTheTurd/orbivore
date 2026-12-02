@@ -1,7 +1,7 @@
-import '@fontsource/outfit/400.css';
-import '@fontsource/outfit/600.css';
-import '@fontsource/outfit/700.css';
-import '@fontsource/outfit/800.css';
+import '@fontsource/baloo-2/500.css';
+import '@fontsource/baloo-2/600.css';
+import '@fontsource/baloo-2/700.css';
+import '@fontsource/baloo-2/800.css';
 import './styles.css';
 
 import { Game, type LobbyInfo } from './game';
@@ -45,7 +45,7 @@ function mount(): void {
       <div class="mass-chip" id="massChip">Mass 0</div>
       <div class="room-chip" id="roomChip" hidden></div>
       <button class="mute-btn" id="muteBtn" type="button" aria-label="Toggle mute">Sound Off</button>
-      <div class="leaderboard" id="leaderboard">
+      <div class="leaderboard paper" id="leaderboard">
         <h2>Leaders</h2>
         <ol id="leaderList"></ol>
       </div>
@@ -63,7 +63,7 @@ function mount(): void {
     </div>
     <section class="screen" id="menuScreen">
       <div class="screen-card">
-        <h1 class="brand" aria-label="Orbivore">Orbivore</h1>
+        <h1 class="brand" aria-label="Orbivore"><span class="ltr l1 cell-o" aria-hidden="true">O</span><span class="ltr l2" aria-hidden="true">r</span><span class="ltr l3" aria-hidden="true">b</span><span class="ltr l4" aria-hidden="true">i</span><span class="ltr l5" aria-hidden="true">v</span><span class="ltr l6" aria-hidden="true">o</span><span class="ltr l7" aria-hidden="true">r</span><span class="ltr l8" aria-hidden="true">e</span></h1>
         <p class="tagline">Eat. Grow. Don't get eaten.</p>
         <div class="nick-row">
           <input id="nickInput" maxlength="16" placeholder="Nickname" autocomplete="off" spellcheck="false" />
@@ -92,7 +92,7 @@ function mount(): void {
       </div>
     </section>
     <section class="screen" id="deathScreen" hidden>
-      <div class="screen-card">
+      <div class="screen-card death-card">
         <h2 class="death-title">Absorbed</h2>
         <p class="tagline">You got eaten. Try again?</p>
         <div class="stats">
@@ -140,6 +140,7 @@ function mount(): void {
 
   nickInput.value = loadNick();
   canvas.tabIndex = -1;
+  void document.fonts.load('700 16px "Baloo 2"');
 
   const game = new Game(canvas);
   game.setReducedMotion(matchMedia('(prefers-reduced-motion: reduce)').matches);
