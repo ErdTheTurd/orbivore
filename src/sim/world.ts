@@ -16,6 +16,7 @@ import { clamp, dist2, len } from '../math';
 import { randomBotName, randomPersonality, sanitizePlayerName } from './names';
 import { Rng } from './rng';
 import type {
+  BeaconState,
   BotPersonality,
   CellState,
   EjectileState,
@@ -59,13 +60,16 @@ export class World {
   seed: number;
   rng: Rng;
   nextId = 1;
-  width: number = WORLD.width;
-  height: number = WORLD.height;
+  /** Mutable so host takeover / remote mirrors can adopt the host's arena size. */
+  width: number;
+  height: number;
   cells: CellState[] = [];
   food: FoodState[] = [];
   ejectiles: EjectileState[] = [];
   viruses: VirusState[] = [];
   hotspots: HotspotState[] = [];
+  /** Display-only owner centroids for off-screen arrows (solo fills locally; online from snaps). */
+  beacons: BeaconState[] = [];
   owners: OwnerState[] = [];
   foodDebt = 0;
   private densityGrid: Uint32Array | null = null;
@@ -81,6 +85,8 @@ export class World {
   constructor(seed = (Date.now() ^ (Math.random() * 1e9)) >>> 0) {
     this.seed = seed >>> 0 || 1;
     this.rng = new Rng(this.seed);
+    this.width = WORLD.width;
+    this.height = WORLD.height;
   }
 
   static createFresh(playerName: string, seed?: number, mode: GameMode = 'ffa'): World {

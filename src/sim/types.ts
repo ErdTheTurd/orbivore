@@ -70,6 +70,14 @@ export interface HotspotState {
   radius: number;
 }
 
+/** Low-rate owner centroid for off-screen arrows (display / wire). */
+export interface BeaconState {
+  ownerId: number;
+  x: number;
+  y: number;
+  mass: number;
+}
+
 export interface OwnerState {
   id: number;
   name: string;

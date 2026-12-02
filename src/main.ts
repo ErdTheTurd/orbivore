@@ -459,6 +459,7 @@ function mount(): void {
     getLeaderboard: () => game.world?.leaderboard(10) ?? [],
     getTeamTotals: () => game.world?.teamTotals() ?? [],
     getLobby: () => game.lobbyInfo(),
+    getOffscreenArrows: () => game.renderer.getOffscreenArrows(),
     getArenaStats: () => {
       const w = game.world;
       if (!w) return null;
@@ -481,6 +482,7 @@ function mount(): void {
       };
     },
     startNow: () => game.requestStartNow(),
+    forceSnapshot: () => game.forceSnapshot(),
     shortenLobby: (ms: number) => game.shortenLobby(ms),
     split: () => game.controls.queueSplit(),
     forceEjectBurst: () => {

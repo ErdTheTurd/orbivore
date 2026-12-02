@@ -676,6 +676,315 @@ async function main() {
     await ctx.close();
   }
 
+  // Arena reachability: drive a cell to all four corners and require pellets in every grid cell.
+  {
+    const ctx = await browser.newContext({ viewport: { width: 1280, height: 720 } });
+    const page = await ctx.newPage();
+    await page.goto(BASE, { waitUntil: 'load' });
+    await page.waitForFunction(() => !!window.__orbivore, null, { timeout: 15000 });
+    await page.fill('#nickInput', 'Corners');
+    await page.click('#playBtn');
+    const soloOk = await waitFor(async () => page.evaluate(() => window.__orbivore.getPhase() === 'playing'), 8000);
+    check('solo corner-drive match starts', soloOk);
+    const solo = await page.evaluate(() => {
+      const w = window.__orbivore.game.world;
+      const cell = w.playerCells()[0];
+      const corners = [
+        [180, 180, 'tl'],
+        [w.width - 180, 180, 'tr'],
+        [180, w.height - 180, 'bl'],
+        [w.width - 180, w.height - 180, 'br'],
+      ];
+      const reached = [];
+      for (const [x, y, label] of corners) {
+        cell.x = x;
+        cell.y = y;
+        cell.vx = 0;
+        cell.vy = 0;
+        cell.spawnProtect = 99;
+        for (let i = 0; i < 4; i++) w.step(new Map());
+        const c = w.playerCells()[0];
+        reached.push({
+          label,
+          x: Math.round(c.x),
+          y: Math.round(c.y),
+          ok: Math.abs(c.x - x) < 40 && Math.abs(c.y - y) < 40,
+        });
+      }
+      const bins = Array.from({ length: 16 }, () => 0);
+      for (const f of w.food) {
+        const bx = Math.min(3, Math.max(0, Math.floor((f.x / w.width) * 4)));
+        const by = Math.min(3, Math.max(0, Math.floor((f.y / w.height) * 4)));
+        bins[by * 4 + bx] += 1;
+      }
+      return {
+        width: w.width,
+        height: w.height,
+        food: w.food.length,
+        bins,
+        reached,
+        minBin: Math.min(...bins),
+      };
+    });
+    check(
+      'solo arena is the 8200 map',
+      solo.width >= 8000 && solo.height >= 8000,
+      `${solo.width}x${solo.height}`,
+    );
+    check(
+      'solo cell reaches all four corners',
+      solo.reached.every((r) => r.ok),
+      JSON.stringify(solo.reached),
+    );
+    check(
+      'solo pellets populate every 4×4 grid cell',
+      solo.minBin >= 80 && solo.food >= 3500,
+      `minBin=${solo.minBin} food=${solo.food} bins=${solo.bins.join(',')}`,
+    );
+    // Park in the far corner and capture the minimap proving the view is not stuck mid-map.
+    await page.evaluate(() => {
+      const w = window.__orbivore.game.world;
+      const c = w.playerCells()[0];
+      c.x = w.width - 220;
+      c.y = w.height - 220;
+      c.vx = 0;
+      c.vy = 0;
+      c.spawnProtect = 99;
+      const cam = window.__orbivore.game.renderer.camera;
+      cam.snap(c.x, c.y, c.mass, 1280, 720);
+    });
+    await sleep(300);
+    await page.screenshot({ path: `${OUT}/arena-corner-minimap.png`, fullPage: true });
+    await ctx.close();
+
+    // Online: host sim must also reach corners; guest must see pellets near each corner via AOI.
+    const host = await openToLobby(browser, 'CornerHost');
+    const guest = await openToLobby(browser, 'CornerGuest');
+    try {
+      await waitFor(async () => {
+        const snaps = await Promise.all([lobbySnap(host), lobbySnap(guest)]);
+        return snaps.every((s) => s.lobby && s.lobby.players.length >= 2);
+      }, 12000);
+      await startMatchFromLobby(host);
+      await waitFor(async () => {
+        const snaps = await Promise.all([snap(host), snap(guest)]);
+        return snaps.every((s) => s.phase === 'playing');
+      }, 15000);
+      await sleep(800);
+      const hostPage = (await host.page.evaluate(() => !!window.__orbivore.game.roomInfo()?.hosting))
+        ? host.page
+        : guest.page;
+      const guestPage = hostPage === host.page ? guest.page : host.page;
+      const online = await hostPage.evaluate(() => {
+        const w = window.__orbivore.game.world;
+        const me =
+          w.owners.find((o) => o.isPlayer && o.id === w.localOwnerId) ||
+          w.owners.find((o) => o.isPlayer);
+        const cell = w.cells.find((c) => c.ownerId === me.id);
+        const corners = [
+          [200, 200, 'tl'],
+          [w.width - 200, 200, 'tr'],
+          [200, w.height - 200, 'bl'],
+          [w.width - 200, w.height - 200, 'br'],
+        ];
+        const reached = [];
+        for (const [x, y, label] of corners) {
+          cell.x = x;
+          cell.y = y;
+          cell.vx = 0;
+          cell.vy = 0;
+          cell.spawnProtect = 99;
+          for (let i = 0; i < 8; i++) w.step(new Map());
+          reached.push({
+            label,
+            x: Math.round(cell.x),
+            y: Math.round(cell.y),
+            ok: Math.abs(cell.x - x) < 40 && Math.abs(cell.y - y) < 40,
+            near: w.food.filter((f) => Math.hypot(f.x - x, f.y - y) < 1800).length,
+          });
+        }
+        const bins = Array.from({ length: 16 }, () => 0);
+        for (const f of w.food) {
+          const bx = Math.min(3, Math.max(0, Math.floor((f.x / w.width) * 4)));
+          const by = Math.min(3, Math.max(0, Math.floor((f.y / w.height) * 4)));
+          bins[by * 4 + bx] += 1;
+        }
+        return {
+          width: w.width,
+          food: w.food.length,
+          bins,
+          minBin: Math.min(...bins),
+          reached,
+        };
+      });
+      const guestView = await guestPage.evaluate(() => ({
+        width: window.__orbivore.game.world?.width ?? 0,
+        food: window.__orbivore.game.world?.food?.length ?? 0,
+      }));
+      const guestCornerFood = [];
+      for (const [x, y, label] of [
+        [200, 200, 'tl'],
+        [8000, 200, 'tr'],
+        [200, 8000, 'bl'],
+        [8000, 8000, 'br'],
+      ]) {
+        await hostPage.evaluate(
+          ({ x, y }) => {
+            const w = window.__orbivore.game.world;
+            const me =
+              w.owners.find((o) => o.isPlayer && o.id === w.localOwnerId) ||
+              w.owners.find((o) => o.isPlayer);
+            const cell = w.cells.find((c) => c.ownerId === me.id);
+            cell.x = x;
+            cell.y = y;
+            cell.vx = 0;
+            cell.vy = 0;
+            cell.spawnProtect = 99;
+            window.__orbivore.forceSnapshot?.();
+          },
+          { x, y },
+        );
+        await sleep(500);
+        const near = await guestPage.evaluate(
+          ({ x, y }) => {
+            const w = window.__orbivore.game.world;
+            return w.food.filter((f) => Math.hypot(f.x - x, f.y - y) < 1800).length;
+          },
+          { x, y },
+        );
+        guestCornerFood.push({ label, near });
+      }
+      check(
+        'online host arena is the 8200 map with full pellet field',
+        online.width >= 8000 && online.food >= 3500 && online.minBin >= 80,
+        `w=${online.width} food=${online.food} minBin=${online.minBin}`,
+      );
+      check(
+        'online host cell reaches all four corners',
+        online.reached.every((r) => r.ok),
+        JSON.stringify(online.reached),
+      );
+      check(
+        'online guest receives host arena size',
+        guestView.width >= 8000,
+        `guestWidth=${guestView.width} guestFood=${guestView.food}`,
+      );
+      check(
+        'online guest sees pellets near every corner after host travels',
+        guestCornerFood.every((c) => c.near >= 40),
+        JSON.stringify(guestCornerFood),
+      );
+    } finally {
+      await host.ctx.close().catch(() => {});
+      await guest.ctx.close().catch(() => {});
+    }
+  }
+
+  // Off-screen arrows: a second client parked far away should produce an edge arrow
+  // on the host view that points the right way.
+  {
+    const alpha = await openToLobby(browser, 'ArrowHost');
+    const bravo = await openToLobby(browser, 'ArrowGuest');
+    try {
+      await waitFor(async () => {
+        const snaps = await Promise.all([lobbySnap(alpha), lobbySnap(bravo)]);
+        return snaps.every((s) => s.lobby && s.lobby.players.length >= 2);
+      }, 12000);
+      await startMatchFromLobby(alpha);
+      await waitFor(async () => {
+        const snaps = await Promise.all([snap(alpha), snap(bravo)]);
+        return snaps.every((s) => s.phase === 'playing');
+      }, 15000);
+      await sleep(600);
+      const hostPage = (await alpha.page.evaluate(() => !!window.__orbivore.game.roomInfo()?.hosting))
+        ? alpha.page
+        : bravo.page;
+      const guestPage = hostPage === alpha.page ? bravo.page : alpha.page;
+
+      // Park host mid-map; put the guest just off the right edge (closer than most bots).
+      // Sweep other cells far away so the guest arrow isn't crowded out of the top-8.
+      const placed = await hostPage.evaluate(() => {
+        const w = window.__orbivore.game.world;
+        const me =
+          w.owners.find((o) => o.isPlayer && o.id === w.localOwnerId) ||
+          w.owners.find((o) => o.isPlayer);
+        const other = w.owners.find((o) => o.isPlayer && o.id !== me.id);
+        const cell = w.cells.find((c) => c.ownerId === me.id);
+        cell.x = 3200;
+        cell.y = 4100;
+        cell.vx = 0;
+        cell.vy = 0;
+        cell.spawnProtect = 99;
+        let guestId = other?.id ?? -1;
+        for (const c of w.cells) {
+          if (c.ownerId === me.id) continue;
+          if (other && c.ownerId === other.id) {
+            c.x = 4600;
+            c.y = 4100;
+            c.vx = 0;
+            c.vy = 0;
+            c.spawnProtect = 99;
+          } else {
+            c.x = 200;
+            c.y = 200;
+            c.vx = 0;
+            c.vy = 0;
+          }
+        }
+        window.__orbivore.game.renderer.camera.snap(cell.x, cell.y, cell.mass, 1280, 720);
+        window.__orbivore.forceSnapshot?.();
+        return { guestId, guestName: other?.name ?? null, hostX: cell.x };
+      });
+      await sleep(700);
+      for (let i = 0; i < 10; i++) {
+        await hostPage.evaluate(() => {
+          const g = window.__orbivore.game;
+          g.renderer.update(g.world, 1 / 30);
+          g.renderer.draw(g.world);
+        });
+        await sleep(32);
+      }
+      const arrow = await hostPage.evaluate((guestId) => {
+        const arrows = window.__orbivore.getOffscreenArrows?.() ?? [];
+        const guest =
+          arrows.find((a) => a.ownerId === guestId) ||
+          arrows.find((a) => /ArrowGuest/i.test(a.name)) ||
+          arrows.find((a) => !a.isBot);
+        return {
+          count: arrows.length,
+          guestId,
+          guest: guest
+            ? {
+                ownerId: guest.ownerId,
+                name: guest.name,
+                sx: Math.round(guest.sx),
+                sy: Math.round(guest.sy),
+                dirX: +guest.dirX.toFixed(2),
+                dirY: +guest.dirY.toFixed(2),
+                alpha: +guest.alpha.toFixed(2),
+              }
+            : null,
+          names: arrows.map((a) => a.name),
+        };
+      }, placed.guestId);
+      check(
+        'off-screen arrow appears for a far second client',
+        !!arrow.guest && arrow.guest.alpha > 0.1,
+        JSON.stringify({ placed, arrow }),
+      );
+      check(
+        'off-screen arrow points toward the far client (rightward)',
+        !!arrow.guest && arrow.guest.dirX > 0.55 && Math.abs(arrow.guest.dirY) < 0.45,
+        JSON.stringify(arrow.guest),
+      );
+      await hostPage.screenshot({ path: `${OUT}/offscreen-arrows.png`, fullPage: true });
+      void guestPage;
+    } finally {
+      await alpha.ctx.close().catch(() => {});
+      await bravo.ctx.close().catch(() => {});
+    }
+  }
+
   // Realtime unreachable: the game must fall back to solo with a notice.
   {
     const ctx = await browser.newContext({ viewport: { width: 1280, height: 720 } });

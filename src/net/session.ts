@@ -2,7 +2,7 @@ import { createClient, type RealtimeChannel, type SupabaseClient } from '@supaba
 import { massToRadius, type InputIntent, type World } from '../sim/world';
 import type { FoodState, SimEvent } from '../sim/types';
 import type { GameMode, TeamId } from '../config';
-import { CAMERA, NET_AOI, PLAYER, TEAM } from '../config';
+import { CAMERA, NET_AOI, PLAYER, TEAM, WORLD } from '../config';
 import {
   JOIN_TIMEOUT_MS,
   LOBBY_MS,
@@ -16,11 +16,13 @@ import {
 } from './config';
 import { RemoteMirror } from './mirror';
 import {
+  beaconTuple,
   cellTuple,
   ejectTuple,
   eventTuples,
   foodTuple,
   hotspotTuple,
+  ownerBeacons,
   rosterFor,
   virusTuple,
   type ActionKind,
@@ -107,6 +109,7 @@ export class OnlineSession {
   private humanFocus = new Map<number, HumanFocus>();
   private forceFull = true;
   private lastFullAt = 0;
+  private snapCount = 0;
   private lastSent = { dx: 0, dy: 0, at: 0 };
 
   matchPhase: MatchPhase | 'unknown' = 'unknown';
@@ -244,6 +247,7 @@ export class OnlineSession {
   }
 
   private applyLobby(msg: LobbyMsg): void {
+    if (msg.ww && msg.wh) this.mirror.setArenaSize(msg.ww, msg.wh);
     const nextTeams = msg.teams ?? {};
     const teamsChanged = this.teamsPayload() !== JSON.stringify(nextTeams);
     const changed =
@@ -309,6 +313,8 @@ export class OnlineSession {
       startsAt: this.startsAt,
       mode: this.mode,
       teams: this.mode === 'teams' ? teams : {},
+      ww: WORLD.width,
+      wh: WORLD.height,
     };
   }
 
@@ -337,6 +343,8 @@ export class OnlineSession {
       startsAt: this.startsAt,
       mode: this.mode,
       teams: this.mode === 'teams' ? teams : {},
+      ww: WORLD.width,
+      wh: WORLD.height,
     };
     void this.channel.send({ type: 'broadcast', event: 'lobby', payload });
   }
@@ -480,9 +488,12 @@ export class OnlineSession {
       for (const id of this.knownFood) if (!visibleIds.has(id)) fr.push(id);
     }
 
+    this.snapCount += 1;
     const msg: SnapshotMsg = {
       t: world.tick,
       h: this.sid,
+      ww: world.width,
+      wh: world.height,
       c: world.cells.map(cellTuple),
       r: rosterFor(world, sidOf),
       e: world.ejectiles.map(ejectTuple),
@@ -491,6 +502,10 @@ export class OnlineSession {
       ev: this.pendingEvents,
       hs: world.hotspots.map(hotspotTuple),
     };
+    // Low-rate owner centroids so off-screen arrows stay accurate without bloating every snap.
+    if (full || this.snapCount % NET.beaconEvery === 0) {
+      msg.fb = ownerBeacons(world).map(beaconTuple);
+    }
     if (full) {
       msg.full = { f: visible.map(foodTuple), v: world.viruses.map(virusTuple) };
       this.lastFullAt = now;

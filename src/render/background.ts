@@ -37,6 +37,8 @@ export class Background {
     viewH: number,
     zoom: number,
     dpr = 1,
+    arenaW: number = WORLD.width,
+    arenaH: number = WORLD.height,
   ): void {
     // CRITICAL: clear in true device pixels. Filling only CSS-sized extents under
     // an identity transform leaves the rest of a HiDPI canvas uncleared → smear.
@@ -72,17 +74,17 @@ export class Background {
     );
 
     if (this.teamMode) {
-      const mid = WORLD.width * 0.5;
+      const mid = arenaW * 0.5;
       ctx.fillStyle = TEAM.wash[0];
-      ctx.fillRect(0, 0, mid, WORLD.height);
+      ctx.fillRect(0, 0, mid, arenaH);
       ctx.fillStyle = TEAM.wash[1];
-      ctx.fillRect(mid, 0, WORLD.width - mid, WORLD.height);
+      ctx.fillRect(mid, 0, arenaW - mid, arenaH);
       // Soft midline so the halves read without a harsh cut
       ctx.strokeStyle = 'rgba(43, 38, 34, 0.08)';
       ctx.lineWidth = 3;
       ctx.beginPath();
       ctx.moveTo(mid, 8);
-      ctx.lineTo(mid, WORLD.height - 8);
+      ctx.lineTo(mid, arenaH - 8);
       ctx.stroke();
     }
 
@@ -91,7 +93,7 @@ export class Background {
     ctx.lineCap = 'round';
     ctx.lineJoin = 'round';
     ctx.beginPath();
-    traceWall(ctx);
+    traceWall(ctx, arenaW, arenaH);
     ctx.stroke();
   }
 
@@ -168,12 +170,12 @@ function hash(n: number): number {
   return x >>> 0;
 }
 
-function traceWall(ctx: CanvasRenderingContext2D): void {
+function traceWall(ctx: CanvasRenderingContext2D, arenaW: number = WORLD.width, arenaH: number = WORLD.height): void {
   const inset = 12;
   const x0 = inset;
   const y0 = inset;
-  const x1 = WORLD.width - inset;
-  const y1 = WORLD.height - inset;
+  const x1 = arenaW - inset;
+  const y1 = arenaH - inset;
   const step = 60;
   const corners: Array<[number, number, number, number, number]> = [
     [x0, y0, x1, y0, 0.3],

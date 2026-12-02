@@ -182,6 +182,14 @@ export class Game {
   }
 
   /** Test hook: host shortens the shared lobby countdown. */
+  /** Test hook: push an immediate full snapshot so AOI food is visible after teleports. */
+  forceSnapshot(): void {
+    const s = this.session;
+    if (!s?.isHost || !this.world) return;
+    s.requestFullSync();
+    s.broadcastSnapshot(this.world, performance.now());
+  }
+
   shortenLobby(ms: number): void {
     const s = this.session;
     if (!s?.isHost) return;

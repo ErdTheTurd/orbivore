@@ -7,11 +7,11 @@ export const TICK_DT = 1 / TICK_HZ;
  * Arena footprint. Before: 5200² ≈ 27.0M area.
  * After: 8200² ≈ 67.2M area (~2.49×). Linear scale ≈ 1.58×.
  */
-export const WORLD = {
+export const WORLD: { width: number; height: number; borderPadding: number } = {
   width: 8200,
   height: 8200,
   borderPadding: 40,
-} as const;
+};
 
 /**
  * Pellet budget scales with area so density stays comparable to the old map.
@@ -140,6 +140,22 @@ export const NET_AOI = {
   minRadius: 1600,
   /** Reaches the corner of a tall phone viewport (about 2.2:1), not just the width. */
   reach: 1.25,
+} as const;
+
+/** Off-screen player arrows (edge indicators). */
+export const ARROWS = {
+  /** Max arrows drawn at once (nearest first). */
+  max: 8,
+  /** Screen-edge padding for the arrow tip. */
+  pad: 22,
+  /** Ease rate toward the clamped edge position (1/s). */
+  ease: 14,
+  /** Fade rate for appear / disappear (1/s). */
+  fade: 10,
+  /** Bots render a bit quieter than humans. */
+  botAlpha: 0.72,
+  /** Show a tiny name when the arrow is large enough. */
+  showNames: true,
 } as const;
 
 /** Display face for canvas labels and UI; loaded from self-hosted Baloo 2 (SIL OFL). */
