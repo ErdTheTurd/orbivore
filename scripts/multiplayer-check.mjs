@@ -361,7 +361,9 @@ async function main() {
       if (!prey || !eater) return false;
       w.cells = w.cells.filter((c) => c.ownerId !== preyId || c.id === prey.id);
       prey.mass = 15;
+      prey.spawnProtect = 0;
       eater.mass = 400;
+      eater.spawnProtect = 0;
       eater.x = prey.x;
       eater.y = prey.y;
       return true;
