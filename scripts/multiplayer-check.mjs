@@ -978,6 +978,76 @@ async function main() {
         JSON.stringify(arrow.guest),
       );
       await hostPage.screenshot({ path: `${OUT}/offscreen-arrows.png`, fullPage: true });
+
+      const HUD_SEL =
+        '.hud .leaderboard, .hud .mass-chip, .hud .room-chip, .hud .fps-chip, .hud .mute-btn, .touch-btn, .joy-zone';
+      const hudLayout = (page) =>
+        page.evaluate(() => {
+          const pick = (sel) => {
+            const el = document.querySelector(sel);
+            if (!el || el.closest('[hidden]')) return null;
+            const r = el.getBoundingClientRect();
+            if (!r.width || !r.height) return null;
+            return { x0: r.left, y0: r.top, x1: r.right, y1: r.bottom };
+          };
+          return {
+            mute: pick('#muteBtn'),
+            room: pick('#roomChip'),
+            board: pick('#leaderboard'),
+            vw: window.innerWidth,
+            vh: window.innerHeight,
+          };
+        });
+      const overlaps = (a, b) => !!a && !!b && a.x0 < b.x1 && a.x1 > b.x0 && a.y0 < b.y1 && a.y1 > b.y0;
+      const inView = (r, vw, vh) => !!r && r.x0 >= 0 && r.y0 >= 0 && r.x1 <= vw && r.y1 <= vh;
+      const checkLayout = (label, L) => {
+        check(
+          `${label}: Sound Off button does not overlap the Online chip`,
+          !!L.room && !overlaps(L.mute, L.room),
+          JSON.stringify({ mute: L.mute, room: L.room }),
+        );
+        check(
+          `${label}: top-left HUD clears the leaderboard`,
+          !overlaps(L.mute, L.board) && !overlaps(L.room, L.board),
+          JSON.stringify({ mute: L.mute, room: L.room, board: L.board }),
+        );
+        check(
+          `${label}: top-left HUD stays on screen`,
+          inView(L.mute, L.vw, L.vh) && inView(L.room, L.vw, L.vh),
+          `${L.vw}x${L.vh}`,
+        );
+      };
+
+      checkLayout('desktop 1280x720', await hudLayout(hostPage));
+
+      const arrowsOnHud = await hostPage.evaluate((sel) => {
+        const canvas = document.querySelector('#game').getBoundingClientRect();
+        const rects = [...document.querySelectorAll(sel)]
+          .map((el) => el.getBoundingClientRect())
+          .filter((r) => r.width > 0 && r.height > 0)
+          .map((r) => ({ x0: r.left, y0: r.top, x1: r.right, y1: r.bottom }));
+        const mapSize = Math.min(148, canvas.width * 0.22);
+        rects.push({ x0: canvas.left + 14, y0: canvas.bottom - mapSize - 74, x1: canvas.left + 14 + mapSize, y1: canvas.bottom - 74 });
+        const arrows = window.__orbivore.getOffscreenArrows?.() ?? [];
+        const hits = arrows.filter((a) => {
+          const x = canvas.left + a.sx;
+          const y = canvas.top + a.sy;
+          return rects.some((r) => x >= r.x0 && x <= r.x1 && y >= r.y0 && y <= r.y1);
+        });
+        return { count: arrows.length, hits: hits.map((h) => h.name) };
+      }, HUD_SEL);
+      check(
+        'off-screen arrow tips stay clear of HUD panels and the minimap',
+        arrowsOnHud.hits.length === 0,
+        JSON.stringify(arrowsOnHud),
+      );
+
+      await hostPage.setViewportSize({ width: 390, height: 844 });
+      await sleep(600);
+      checkLayout('mobile 390x844', await hudLayout(hostPage));
+      await hostPage.screenshot({ path: `${OUT}/hud-mobile.png`, fullPage: true });
+      await hostPage.setViewportSize({ width: 1280, height: 720 });
+      await sleep(300);
       void guestPage;
     } finally {
       await alpha.ctx.close().catch(() => {});
