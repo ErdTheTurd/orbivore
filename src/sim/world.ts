@@ -1,4 +1,4 @@
-import { FOOD, PHYSICS, PLAYER, TICK_DT, VIRUS, WORLD } from '../config';
+import { FOOD, PHYSICS, PLAYER, TEAM, TICK_DT, VIRUS, WORLD, type GameMode, type TeamId } from '../config';
 import { clamp, dist2, len } from '../math';
 import { randomBotName, randomPersonality, sanitizePlayerName } from './names';
 import { Rng } from './rng';
@@ -52,6 +52,8 @@ export class World {
   events: SimEvent[] = [];
   /** Target number of AI bots; multiplayer rooms shrink this as humans join. */
   botTarget: number = PHYSICS.botCount;
+  /** Free-for-all or Red/Blue teams. */
+  mode: GameMode = 'ffa';
 
   private playerOwnerId = 0;
 
@@ -60,15 +62,17 @@ export class World {
     this.rng = new Rng(this.seed);
   }
 
-  static createFresh(playerName: string, seed?: number): World {
+  static createFresh(playerName: string, seed?: number, mode: GameMode = 'ffa'): World {
     const w = new World(seed);
+    w.mode = mode;
     w.bootstrap(playerName);
     return w;
   }
 
   /** Food + viruses only. Multiplayer hosts add humans and let maintainBots fill the field. */
-  static createArena(seed?: number): World {
+  static createArena(seed?: number, mode: GameMode = 'ffa'): World {
     const w = new World(seed);
+    w.mode = mode;
     w.bootstrapArena();
     return w;
   }
@@ -139,19 +143,55 @@ export class World {
   }
 
   private createOwner(name: string, isPlayer: boolean, personality: BotPersonality | null): OwnerState {
+    const team = this.mode === 'teams' ? this.pickTeam(isPlayer) : null;
     const owner: OwnerState = {
       id: this.allocId(),
       name,
-      color: this.rng.int(0, 9),
+      color: team == null ? this.rng.int(0, 7) : team,
       isPlayer,
       personality,
       alive: true,
       score: 0,
       kills: 0,
       timeAlive: 0,
+      team,
     };
     this.owners.push(owner);
     return owner;
+  }
+
+  /** Fewest humans first (for players), else fewest total owners on that team. */
+  pickTeam(forHuman: boolean): TeamId {
+    const count = (team: TeamId, humansOnly: boolean) =>
+      this.owners.filter((o) => o.team === team && (!humansOnly || o.isPlayer)).length;
+    const redH = count(TEAM.red, true);
+    const blueH = count(TEAM.blue, true);
+    if (forHuman) {
+      if (redH < blueH) return TEAM.red;
+      if (blueH < redH) return TEAM.blue;
+    }
+    const redT = count(TEAM.red, false);
+    const blueT = count(TEAM.blue, false);
+    if (redT < blueT) return TEAM.red;
+    if (blueT < redT) return TEAM.blue;
+    return this.rng.next() < 0.5 ? TEAM.red : TEAM.blue;
+  }
+
+  assignTeam(ownerId: number, team: TeamId): void {
+    const owner = this.owners.find((o) => o.id === ownerId);
+    if (!owner) return;
+    owner.team = team;
+    owner.color = team;
+    for (const c of this.cells) {
+      if (c.ownerId === ownerId) c.color = team;
+    }
+  }
+
+  sameTeam(aOwnerId: number, bOwnerId: number): boolean {
+    if (this.mode !== 'teams') return false;
+    const a = this.owners.find((o) => o.id === aOwnerId);
+    const b = this.owners.find((o) => o.id === bOwnerId);
+    return a?.team != null && a.team === b?.team;
   }
 
   private spawnOwnerCell(owner: OwnerState, x: number, y: number, mass: number): CellState {
@@ -412,21 +452,26 @@ export class World {
       c.y = clamp(c.y, r + WORLD.borderPadding, this.height - r - WORLD.borderPadding);
     }
 
-    // Soft same-owner separation to reduce stacking
+    // Soft separation: same-owner pieces still merging, plus teammates in teams mode.
     for (let i = 0; i < this.cells.length; i++) {
       for (let j = i + 1; j < this.cells.length; j++) {
         const a = this.cells[i]!;
         const b = this.cells[j]!;
-        if (a.ownerId !== b.ownerId) continue;
-        if (a.mergeTimer <= 0 && b.mergeTimer <= 0) continue;
+        const sameOwner = a.ownerId === b.ownerId;
+        const teammates = !sameOwner && this.sameTeam(a.ownerId, b.ownerId);
+        if (sameOwner) {
+          if (a.mergeTimer <= 0 && b.mergeTimer <= 0) continue;
+        } else if (!teammates) {
+          continue;
+        }
         const ra = massToRadius(a.mass);
         const rb = massToRadius(b.mass);
         const dx = b.x - a.x;
         const dy = b.y - a.y;
         const d = Math.hypot(dx, dy) || 0.001;
-        const minD = (ra + rb) * 0.92;
+        const minD = (ra + rb) * (teammates ? 0.98 : 0.92);
         if (d < minD) {
-          const push = (minD - d) * 0.5;
+          const push = (minD - d) * (teammates ? 0.35 : 0.5);
           const ux = dx / d;
           const uy = dy / d;
           a.x -= ux * push;
@@ -606,6 +651,7 @@ export class World {
         if (prey.id === eater.id) continue;
         if (eaten.has(prey.id)) continue;
         if (prey.ownerId === eater.ownerId) continue;
+        if (this.sameTeam(eater.ownerId, prey.ownerId)) continue;
         if (eater.mass < prey.mass * PHYSICS.eatRatio) continue;
         const pr = massToRadius(prey.mass);
         const d = Math.hypot(eater.x - prey.x, eater.y - prey.y);
@@ -1062,14 +1108,38 @@ export class World {
     return { dirX: dirX / l, dirY: dirY / l, split, eject };
   }
 
-  leaderboard(limit = 10): { ownerId: number; name: string; mass: number; isPlayer: boolean }[] {
-    const map = new Map<number, { ownerId: number; name: string; mass: number; isPlayer: boolean }>();
+  leaderboard(limit = 10): { ownerId: number; name: string; mass: number; isPlayer: boolean; team: TeamId | null }[] {
+    const map = new Map<number, { ownerId: number; name: string; mass: number; isPlayer: boolean; team: TeamId | null }>();
     for (const c of this.cells) {
       const cur = map.get(c.ownerId);
       if (cur) cur.mass += c.mass;
-      else map.set(c.ownerId, { ownerId: c.ownerId, name: c.name, mass: c.mass, isPlayer: c.isPlayer });
+      else {
+        const owner = this.owners.find((o) => o.id === c.ownerId);
+        map.set(c.ownerId, {
+          ownerId: c.ownerId,
+          name: c.name,
+          mass: c.mass,
+          isPlayer: c.isPlayer,
+          team: owner?.team ?? null,
+        });
+      }
     }
     return [...map.values()].sort((a, b) => b.mass - a.mass).slice(0, limit);
+  }
+
+  /** Red/Blue mass totals for the teams HUD. */
+  teamTotals(): { team: TeamId; mass: number; pct: number }[] {
+    const mass = [0, 0];
+    for (const c of this.cells) {
+      const owner = this.owners.find((o) => o.id === c.ownerId);
+      if (owner?.team == null) continue;
+      mass[owner.team]! += c.mass;
+    }
+    const total = mass[0]! + mass[1]! || 1;
+    return [
+      { team: TEAM.red, mass: mass[0]!, pct: (mass[0]! / total) * 100 },
+      { team: TEAM.blue, mass: mass[1]!, pct: (mass[1]! / total) * 100 },
+    ];
   }
 
   serialize(): WorldSnapshot {

@@ -1,5 +1,5 @@
 import { Sfx } from './audio/sfx';
-import { TICK_DT, TICK_HZ } from './config';
+import { TICK_DT, TICK_HZ, type GameMode, type TeamId } from './config';
 import { Controls } from './input/controls';
 import { botTargetFor, LOBBY_REBROADCAST_MS, NET, ROOM_CAPACITY } from './net/config';
 import { EVENT_KIND, type EventTuple, type LobbyMsg } from './net/protocol';
@@ -25,10 +25,11 @@ export interface RoomInfo {
 
 export interface LobbyInfo {
   room: number;
-  players: { sid: string; name: string; you: boolean }[];
+  players: { sid: string; name: string; you: boolean; team: TeamId | null }[];
   startsAt: number;
   remainingMs: number;
   capacity: number;
+  mode: GameMode;
 }
 
 const ROOM_READY_TIMEOUT_MS = 5000;
@@ -61,6 +62,8 @@ export class Game {
   private pendingRespawn = false;
   private respawnSentAt = 0;
   private lastLobbyBroadcastAt = 0;
+  /** Menu selection: Individual (ffa) or Team. */
+  mode: GameMode = 'ffa';
 
   constructor(canvas: HTMLCanvasElement) {
     this.renderer = new Renderer(canvas);
@@ -84,14 +87,24 @@ export class Game {
     if (!s || this.phase !== 'lobby' || s.matchPhase !== 'lobby') return null;
     const players = [...s.presence().values()]
       .sort((a, b) => a.joinedAt - b.joinedAt || (a.sid < b.sid ? -1 : 1))
-      .map((m) => ({ sid: m.sid, name: m.name, you: m.sid === s.sid }));
+      .map((m) => ({
+        sid: m.sid,
+        name: m.name,
+        you: m.sid === s.sid,
+        team: s.lobbyTeams.get(m.sid) ?? null,
+      }));
     return {
       room: s.roomIndex,
       players,
       startsAt: s.startsAt,
       remainingMs: s.lobbyRemainingMs(),
       capacity: ROOM_CAPACITY,
+      mode: s.mode,
     };
+  }
+
+  setMode(mode: GameMode): void {
+    this.mode = mode;
   }
 
   setHudCallback(fn: () => void): void {
@@ -117,13 +130,14 @@ export class Game {
 
   start(name: string): void {
     this.dropSession();
-    this.world = World.createFresh(name);
+    this.world = World.createFresh(name, undefined, this.mode);
     this.phase = 'playing';
     this.peakMass = 0;
     this.deathStats = null;
     this.pendingDeath = null;
     this.accum = 0;
     this.controls.enabled = true;
+    this.renderer.setTeamMode(this.mode === 'teams');
 
     const pc = this.world.playerCentroid();
     if (pc) {
@@ -140,9 +154,10 @@ export class Game {
       onLobby: (msg) => this.handleLobbyMsg(msg),
       onStartRequest: () => this.tryStartMatch('vote'),
     });
+    session.mode = this.mode;
     this.session = session;
     try {
-      await session.join(name);
+      await session.join(name, this.mode);
       await this.waitForRoom(session);
     } catch (err) {
       this.dropSession();
@@ -201,6 +216,7 @@ export class Game {
     this.phase = 'menu';
     this.controls.enabled = false;
     this.world = null;
+    this.renderer.setTeamMode(false);
     this.onLobby?.(null);
   }
 
@@ -426,6 +442,7 @@ export class Game {
     this.pendingDeath = null;
     this.accum = 0;
     this.controls.enabled = true;
+    this.renderer.setTeamMode((this.world?.mode ?? this.mode) === 'teams');
     this.onLobby?.(null);
     const pc = this.world?.playerCentroid();
     if (pc) {
@@ -470,8 +487,9 @@ export class Game {
     this.hostTicks = 0;
 
     if (mirror.hasSnapshot() || s.matchPhase === 'playing') {
-      const world = mirror.hasSnapshot() ? mirror.buildHostWorld() : World.createArena();
+      const world = mirror.hasSnapshot() ? mirror.buildHostWorld() : World.createArena(undefined, s.mode);
       this.world = world;
+      world.mode = s.mode;
       s.matchPhase = 'playing';
       this.reconcileHumans();
       s.requestFullSync();
@@ -506,6 +524,10 @@ export class Game {
     for (const meta of present.values()) {
       if (world.owners.some((o) => o.sid === meta.sid)) continue;
       const owner = world.addHuman(meta.name, meta.sid);
+      if (world.mode === 'teams') {
+        const seat = s.lobbyTeams.get(meta.sid);
+        if (seat != null) world.assignTeam(owner.id, seat);
+      }
       world.respawnOwner(owner.id);
       changed = true;
     }
@@ -524,13 +546,16 @@ export class Game {
   private startMatch(): void {
     const s = this.session;
     if (!s?.isHost) return;
-    const world = World.createArena();
+    if (s.mode === 'teams') s.rebalanceLobbyTeams();
+    const world = World.createArena(undefined, s.mode);
     this.world = world;
     this.hosting = true;
     this.hostTicks = 0;
     this.accum = 0;
     for (const meta of s.presence().values()) {
       const owner = world.addHuman(meta.name, meta.sid);
+      const seat = s.lobbyTeams.get(meta.sid);
+      if (seat != null) world.assignTeam(owner.id, seat);
       world.respawnOwner(owner.id);
     }
     const self = world.owners.find((o) => o.sid === s.sid);
@@ -677,6 +702,7 @@ export class Game {
       return;
     }
     this.world = display;
+    this.renderer.setTeamMode(display.mode === 'teams');
     this.trackPeak(display);
     this.renderer.setAlpha(1);
     this.renderer.update(display, dt);

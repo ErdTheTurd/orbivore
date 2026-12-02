@@ -5,6 +5,8 @@ export const SUPABASE_URL = 'https://qhiddojozadcdafzaptx.supabase.co';
 export const SUPABASE_PUBLISHABLE_KEY = 'sb_publishable_CLr8K1b9RJwGGDkqMtnQYg__fYYarZa';
 
 export const ROOM_CHANNEL_PREFIX = 'orbivore:room:';
+/** Team-mode rooms are a separate pool so FFA stays unchanged. */
+export const TEAM_ROOM_CHANNEL_PREFIX = 'orbivore:room:team:';
 export const ROOM_CAPACITY = 12;
 export const ROOM_POOL_SIZE = 40;
 export const JOIN_TIMEOUT_MS = 6000;

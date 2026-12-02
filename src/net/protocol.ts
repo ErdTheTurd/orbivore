@@ -19,6 +19,8 @@ export type RosterTuple = [
   alive: number,
   kills: number,
   timeAlive: number,
+  /** -1 = FFA / unassigned; 0 = Red; 1 = Blue. */
+  team: number,
 ];
 /** Eat carries extra fields so every client can play the same swallow FX. */
 export type EventTuple =
@@ -73,6 +75,10 @@ export interface LobbyMsg {
   h: string;
   phase: MatchPhase;
   startsAt: number;
+  /** Present on team-mode rooms so clients can paint lobby seats. */
+  mode?: 'ffa' | 'teams';
+  /** sid → team id (0 red / 1 blue). Host-authored; empty in FFA. */
+  teams?: Record<string, number>;
 }
 
 export interface PresenceMeta {
@@ -126,6 +132,7 @@ export function rosterFor(world: World, sidOf: (ownerId: number) => string): Ros
       o.alive ? 1 : 0,
       o.kills,
       Math.round(o.timeAlive),
+      o.team == null ? -1 : o.team,
     ]);
   }
   return out;

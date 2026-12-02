@@ -4,6 +4,7 @@ import '@fontsource/baloo-2/700.css';
 import '@fontsource/baloo-2/800.css';
 import './styles.css';
 
+import { CELL_PALETTE, TEAM, type GameMode } from './config';
 import { Game, type LobbyInfo } from './game';
 import { sanitizePlayerName, splitBotLabel } from './sim/names';
 import { mountInkPanels } from './ui/ink';
@@ -80,6 +81,10 @@ function mount(): void {
       <div class="screen-card" data-ink="menu" data-ink-seed="11">
         <h1 class="brand">${wordmarkSvg()}</h1>
         <p class="tagline">Eat. Grow. Don't get eaten.</p>
+        <div class="mode-toggle" id="modeToggle" role="group" aria-label="Match mode">
+          <button class="mode-opt is-active" type="button" data-mode="ffa" id="modeFfa">Individual</button>
+          <button class="mode-opt" type="button" data-mode="teams" id="modeTeams">Team</button>
+        </div>
         <div class="nick-row">
           <input id="nickInput" maxlength="16" placeholder="Nickname" autocomplete="off" spellcheck="false" />
           <button class="btn btn-primary" id="playOnlineBtn" type="button">Play Online</button>
@@ -133,6 +138,8 @@ function mount(): void {
   const nickInput = app.querySelector<HTMLInputElement>('#nickInput')!;
   const playBtn = app.querySelector<HTMLButtonElement>('#playBtn')!;
   const playOnlineBtn = app.querySelector<HTMLButtonElement>('#playOnlineBtn')!;
+  const modeFfa = app.querySelector<HTMLButtonElement>('#modeFfa')!;
+  const modeTeams = app.querySelector<HTMLButtonElement>('#modeTeams')!;
   const roomChip = app.querySelector<HTMLElement>('#roomChip')!;
   const respawnBtn = app.querySelector<HTMLButtonElement>('#respawnBtn')!;
   const menuBtn = app.querySelector<HTMLButtonElement>('#menuBtn')!;
@@ -210,6 +217,18 @@ function mount(): void {
     massChip.textContent = `Mass ${Math.floor(pc?.mass ?? 0)}`;
     if (!fpsChip.hidden) fpsChip.textContent = `${Math.round(game.renderer.fps)} FPS`;
     const me = game.world.localOwnerId;
+    if (game.world.mode === 'teams') {
+      const totals = game.world.teamTotals();
+      const myTeam = game.world.owners.find((o) => o.id === me)?.team;
+      leaderList.innerHTML = totals
+        .map((row) => {
+          const swatch = CELL_PALETTE[row.team] ?? CELL_PALETTE[0];
+          const label = TEAM.labels[row.team];
+          return `<li class="team-row ${myTeam === row.team ? 'you' : ''}"><span><i class="team-dot" style="background:${swatch}"></i>${escapeHtml(label)}</span><span class="mass">${Math.floor(row.mass)} · ${Math.round(row.pct)}%</span></li>`;
+        })
+        .join('');
+      return;
+    }
     const full = game.world.leaderboard(999);
     type Row = { ownerId: number; name: string; mass: number; rank: number | null };
     let board: Row[] = full.slice(0, 8).map((r, i) => ({ ...r, rank: i + 1 }));
@@ -250,20 +269,26 @@ function mount(): void {
     deathScreen.hidden = true;
     hud.hidden = true;
     touchControls.classList.remove('visible');
-    lobbyRoom.textContent = `Room ${info.room}`;
+    lobbyRoom.textContent =
+      info.mode === 'teams' ? `Team room ${info.room}` : `Room ${info.room}`;
     const sec = Math.ceil(info.remainingMs / 1000);
     lobbyTimer.textContent = formatTime(sec);
     lobbyCount.textContent = `${info.players.length} / ${info.capacity}`;
-    const key = info.players.map((p) => `${p.sid}:${p.name}`).join('|');
+    const key = info.players.map((p) => `${p.sid}:${p.name}:${p.team}`).join('|') + `|${info.mode}`;
     if (key !== lobbyListKey) {
       lobbyListKey = key;
       lobbyList.innerHTML = info.players
-        .map(
-          (p) =>
-            `<li class="${p.you ? 'you' : ''}"><span>${escapeHtml(p.name)}</span>${
-              p.you ? '<span class="you-tag">you</span>' : ''
-            }</li>`,
-        )
+        .map((p) => {
+          const team =
+            p.team == null
+              ? ''
+              : `<span class="team-tag team-${p.team === 0 ? 'red' : 'blue'}">${
+                  p.team === 0 ? 'Red' : 'Blue'
+                }</span>`;
+          return `<li class="${p.you ? 'you' : ''}"><span>${escapeHtml(p.name)}${team}</span>${
+            p.you ? '<span class="you-tag">you</span>' : ''
+          }</li>`;
+        })
         .join('');
     }
   };
@@ -356,6 +381,17 @@ function mount(): void {
     }
   };
 
+  const syncModeUi = (mode: GameMode) => {
+    game.setMode(mode);
+    modeFfa.classList.toggle('is-active', mode === 'ffa');
+    modeTeams.classList.toggle('is-active', mode === 'teams');
+    modeFfa.setAttribute('aria-pressed', mode === 'ffa' ? 'true' : 'false');
+    modeTeams.setAttribute('aria-pressed', mode === 'teams' ? 'true' : 'false');
+  };
+  modeFfa.addEventListener('click', () => syncModeUi('ffa'));
+  modeTeams.addEventListener('click', () => syncModeUi('teams'));
+  syncModeUi('ffa');
+
   playOnlineBtn.addEventListener('click', () => void beginOnline());
   playBtn.addEventListener('click', () => void beginSolo());
   nickInput.addEventListener('keydown', (e) => {
@@ -414,11 +450,14 @@ function mount(): void {
     game,
     beginSolo,
     beginOnline,
+    setMode: (mode: GameMode) => syncModeUi(mode),
+    getMode: () => game.mode,
     getFps: () => game.renderer.fps,
     getFrameStats: () => game.renderer.frameStats(),
     getPhase: () => game.phase,
     getMass: () => game.world?.playerCentroid()?.mass ?? 0,
     getLeaderboard: () => game.world?.leaderboard(10) ?? [],
+    getTeamTotals: () => game.world?.teamTotals() ?? [],
     getLobby: () => game.lobbyInfo(),
     startNow: () => game.requestStartNow(),
     shortenLobby: (ms: number) => game.shortenLobby(ms),

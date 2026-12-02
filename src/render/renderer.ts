@@ -68,6 +68,10 @@ export class Renderer {
     this.camera.setReducedMotion(v);
   }
 
+  setTeamMode(v: boolean): void {
+    this.background.setTeamMode(v);
+  }
+
   spawnSwallow(s: SwallowSpawn): void {
     this.swallow.spawn(s);
     const dx = s.preyX - s.eaterX;

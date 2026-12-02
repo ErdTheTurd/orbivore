@@ -1,6 +1,8 @@
 import { createClient, type RealtimeChannel, type SupabaseClient } from '@supabase/supabase-js';
 import type { InputIntent, World } from '../sim/world';
 import type { SimEvent } from '../sim/types';
+import type { GameMode, TeamId } from '../config';
+import { TEAM } from '../config';
 import {
   JOIN_TIMEOUT_MS,
   LOBBY_MS,
@@ -10,6 +12,7 @@ import {
   ROOM_POOL_SIZE,
   SUPABASE_PUBLISHABLE_KEY,
   SUPABASE_URL,
+  TEAM_ROOM_CHANNEL_PREFIX,
 } from './config';
 import { RemoteMirror } from './mirror';
 import {
@@ -106,6 +109,10 @@ export class OnlineSession {
 
   matchPhase: MatchPhase | 'unknown' = 'unknown';
   startsAt = 0;
+  /** Room pool: FFA or teams (separate channel prefix). */
+  mode: GameMode = 'ffa';
+  /** Host-authored sid → team for the lobby list and match start. */
+  lobbyTeams = new Map<string, TeamId>();
 
   constructor(callbacks: SessionCallbacks) {
     this.callbacks = callbacks;
@@ -130,15 +137,17 @@ export class OnlineSession {
   }
 
   /** Probes rooms in order and joins the first one with space. Rejects when Realtime is unreachable. */
-  async join(name: string): Promise<void> {
+  async join(name: string, mode: GameMode = 'ffa'): Promise<void> {
     this.name = name;
+    this.mode = mode;
+    const prefix = mode === 'teams' ? TEAM_ROOM_CHANNEL_PREFIX : ROOM_CHANNEL_PREFIX;
     const deadline = Date.now() + JOIN_TIMEOUT_MS;
     // Tests can set window.__ORBIVORE_ROOM_START__ to skip stuck lower rooms in the shared pool.
     const startRaw = (globalThis as { __ORBIVORE_ROOM_START__?: number }).__ORBIVORE_ROOM_START__;
     const start = Math.max(1, Math.min(ROOM_POOL_SIZE, Number(startRaw) || 1));
     for (let index = start; index <= ROOM_POOL_SIZE; index++) {
       if (Date.now() > deadline) break;
-      const ch = supabase().channel(`${ROOM_CHANNEL_PREFIX}${index}`, {
+      const ch = supabase().channel(`${prefix}${index}`, {
         config: { broadcast: { self: false, ack: false }, presence: { key: this.sid } },
       });
       const firstSync = this.wire(ch);
@@ -233,10 +242,45 @@ export class OnlineSession {
   }
 
   private applyLobby(msg: LobbyMsg): void {
-    const changed = this.matchPhase !== msg.phase || this.startsAt !== msg.startsAt;
+    const nextTeams = msg.teams ?? {};
+    const teamsChanged = this.teamsPayload() !== JSON.stringify(nextTeams);
+    const changed =
+      this.matchPhase !== msg.phase || this.startsAt !== msg.startsAt || teamsChanged || (msg.mode != null && msg.mode !== this.mode);
     this.matchPhase = msg.phase;
     this.startsAt = msg.startsAt;
+    if (msg.mode === 'ffa' || msg.mode === 'teams') this.mode = msg.mode;
+    this.lobbyTeams = new Map();
+    for (const [sid, team] of Object.entries(nextTeams)) {
+      if (team === TEAM.red || team === TEAM.blue) this.lobbyTeams.set(sid, team);
+    }
     if (changed) this.callbacks.onLobby(msg);
+  }
+
+  /** Host: balance humans onto Red/Blue by join order (fewest humans first). */
+  rebalanceLobbyTeams(): void {
+    if (this.mode !== 'teams') {
+      this.lobbyTeams.clear();
+      return;
+    }
+    const ordered = [...this.present.values()].sort(
+      (a, b) => a.joinedAt - b.joinedAt || (a.sid < b.sid ? -1 : 1),
+    );
+    const next = new Map<string, TeamId>();
+    let red = 0;
+    let blue = 0;
+    for (const m of ordered) {
+      const team: TeamId = red <= blue ? TEAM.red : TEAM.blue;
+      next.set(m.sid, team);
+      if (team === TEAM.red) red++;
+      else blue++;
+    }
+    this.lobbyTeams = next;
+  }
+
+  private teamsPayload(): string {
+    const obj: Record<string, number> = {};
+    for (const [sid, team] of this.lobbyTeams) obj[sid] = team;
+    return JSON.stringify(obj);
   }
 
   /** Host (or migrating host): adopt or start a lobby countdown. */
@@ -244,14 +288,26 @@ export class OnlineSession {
     this.matchPhase = 'lobby';
     this.startsAt = startsAt;
     this.broadcastLobby();
-    this.callbacks.onLobby({ h: this.sid, phase: 'lobby', startsAt });
+    this.callbacks.onLobby(this.lobbyPayload());
   }
 
   /** Host: mark the match live and tell every client to leave the lobby. */
   markPlaying(): void {
     this.matchPhase = 'playing';
     this.broadcastLobby();
-    this.callbacks.onLobby({ h: this.sid, phase: 'playing', startsAt: this.startsAt });
+    this.callbacks.onLobby(this.lobbyPayload());
+  }
+
+  private lobbyPayload(): LobbyMsg {
+    const teams: Record<string, number> = {};
+    for (const [sid, team] of this.lobbyTeams) teams[sid] = team;
+    return {
+      h: this.sid,
+      phase: this.matchPhase === 'unknown' ? 'lobby' : this.matchPhase,
+      startsAt: this.startsAt,
+      mode: this.mode,
+      teams: this.mode === 'teams' ? teams : {},
+    };
   }
 
   /** Host: keep the existing countdown when taking over a lobby mid-wait. */
@@ -270,7 +326,16 @@ export class OnlineSession {
 
   broadcastLobby(): void {
     if (!this.channel || !this.isHost || this.matchPhase === 'unknown') return;
-    const payload: LobbyMsg = { h: this.sid, phase: this.matchPhase, startsAt: this.startsAt };
+    if (this.mode === 'teams') this.rebalanceLobbyTeams();
+    const teams: Record<string, number> = {};
+    for (const [sid, team] of this.lobbyTeams) teams[sid] = team;
+    const payload: LobbyMsg = {
+      h: this.sid,
+      phase: this.matchPhase,
+      startsAt: this.startsAt,
+      mode: this.mode,
+      teams: this.mode === 'teams' ? teams : {},
+    };
     void this.channel.send({ type: 'broadcast', event: 'lobby', payload });
   }
 

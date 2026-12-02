@@ -1,4 +1,4 @@
-import { PHYSICS, WORLD } from '../config';
+import { PHYSICS, WORLD, type GameMode, type TeamId } from '../config';
 import { clamp } from '../math';
 import type { BotPersonality, CellState, EjectileState, FoodState, OwnerState, VirusState } from '../sim/types';
 import { massToRadius, speedForMass, World } from '../sim/world';
@@ -41,6 +41,7 @@ export interface RosterEntry {
   alive: boolean;
   kills: number;
   timeAlive: number;
+  team: TeamId | null;
 }
 
 /** A cell that disappeared between snapshots, paired with the likely eater. */
@@ -94,6 +95,8 @@ export class RemoteMirror {
   private events: EventTuple[] = [];
   private vanished: VanishedCell[] = [];
   private readonly display = new World(1);
+  /** Inferred from roster team fields so host takeover keeps teams rules. */
+  mode: GameMode = 'ffa';
   /** Prey ids already animated from an explicit eat event this window. */
   private recentEatPrey = new Set<number>();
 
@@ -161,10 +164,14 @@ export class RemoteMirror {
     if (msg.full || msg.fa.length || msg.fr.length) this.foodDirty = true;
 
     this.roster = new Map<number, RosterEntry>();
+    let teamsMode = false;
     for (const r of msg.r) {
       const entry = toRoster(r);
       this.roster.set(entry.ownerId, entry);
+      if (entry.team != null) teamsMode = true;
     }
+    this.mode = teamsMode ? 'teams' : 'ffa';
+    this.display.mode = this.mode;
 
     const prev = this.frames[this.frames.length - 1];
     const cells = new Map<number, CellTuple>();
@@ -383,12 +390,14 @@ export class RemoteMirror {
       kills: r.kills,
       timeAlive: r.timeAlive,
       sid: r.sid || undefined,
+      team: r.team,
     }));
   }
 
   /** Builds a host world from the last snapshot, used when this client inherits the host role. */
   buildHostWorld(): World {
     const w = new World();
+    w.mode = this.mode;
     const last = this.frames[this.frames.length - 1];
     w.tick = this.tick;
     w.owners = this.ownersForDisplay();
@@ -453,6 +462,7 @@ function toVirus(v: VirusTuple): VirusState {
 }
 
 function toRoster(r: RosterTuple): RosterEntry {
+  const teamCode = r[9] ?? -1;
   return {
     ownerId: r[0],
     sid: r[1],
@@ -463,5 +473,6 @@ function toRoster(r: RosterTuple): RosterEntry {
     alive: r[6] === 1,
     kills: r[7],
     timeAlive: r[8],
+    team: teamCode === 0 || teamCode === 1 ? teamCode : null,
   };
 }
