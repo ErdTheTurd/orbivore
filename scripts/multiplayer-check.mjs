@@ -620,6 +620,26 @@ async function main() {
       (stats?.config?.foodBudget ?? 0) >= 3500 && (stats?.food ?? 0) >= 3000,
       `budget=${stats?.config?.foodBudget} live=${stats?.food}`,
     );
+    const pellets = await page.evaluate(() => {
+      const g = window.__orbivore.game;
+      const w = g.world;
+      const zoom = g.renderer.camera.zoom;
+      const halfW = 1280 / zoom / 2;
+      const halfH = 720 / zoom / 2;
+      const counts = [];
+      for (let i = 0; i < 200; i++) {
+        const x = halfW + Math.random() * (w.width - 2 * halfW);
+        const y = halfH + Math.random() * (w.height - 2 * halfH);
+        counts.push(w.food.filter((f) => Math.abs(f.x - x) <= halfW && Math.abs(f.y - y) <= halfH).length);
+      }
+      counts.sort((a, b) => a - b);
+      return { p10: counts[20], median: counts[100] };
+    });
+    check(
+      'normal view shows ≥25 pellets (p10 across 200 viewport positions)',
+      pellets.p10 >= 25,
+      `p10=${pellets.p10} median=${pellets.median}`,
+    );
     check(
       'base speed is slower than the old 760',
       (stats?.config?.baseSpeed ?? 999) <= 660,
