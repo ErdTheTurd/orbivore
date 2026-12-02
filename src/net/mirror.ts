@@ -1,6 +1,14 @@
-import { PHYSICS, WORLD, type GameMode, type TeamId } from '../config';
+import { HOTSPOT, PHYSICS, WORLD, type GameMode, type TeamId } from '../config';
 import { clamp } from '../math';
-import type { BotPersonality, CellState, EjectileState, FoodState, OwnerState, VirusState } from '../sim/types';
+import type {
+  BotPersonality,
+  CellState,
+  EjectileState,
+  FoodState,
+  HotspotState,
+  OwnerState,
+  VirusState,
+} from '../sim/types';
 import { massToRadius, speedForMass, World } from '../sim/world';
 import { NET } from './config';
 import {
@@ -9,6 +17,7 @@ import {
   type EjectTuple,
   type EventTuple,
   type FoodTuple,
+  type HotspotTuple,
   type RosterTuple,
   type SnapshotMsg,
   type VirusTuple,
@@ -90,6 +99,7 @@ export class RemoteMirror {
   private foodList: FoodState[] = [];
   private foodDirty = true;
   private viruses: VirusState[] = [];
+  private hotspots: HotspotState[] = [];
   private roster = new Map<number, RosterEntry>();
   private pred = new Map<number, Pose>();
   private events: EventTuple[] = [];
@@ -162,6 +172,7 @@ export class RemoteMirror {
     for (const f of msg.fa) this.food.set(f[0], toFood(f));
     for (const id of msg.fr) this.food.delete(id);
     if (msg.full || msg.fa.length || msg.fr.length) this.foodDirty = true;
+    if (msg.hs) this.hotspots = msg.hs.map(toHotspot);
 
     this.roster = new Map<number, RosterEntry>();
     let teamsMode = false;
@@ -321,6 +332,7 @@ export class RemoteMirror {
         mergeTimer: 0,
         age: 0,
         boost: 0,
+        spawnProtect: (latestCell[8] ?? 0) / 10,
       });
     }
 
@@ -357,6 +369,7 @@ export class RemoteMirror {
     d.food = this.foodList;
     d.ejectiles = ejectiles;
     d.viruses = this.viruses;
+    d.hotspots = this.hotspots;
     d.owners = this.ownersForDisplay();
     d.setLocalOwner(mine ?? -1);
     d.tick = latest.tick;
@@ -426,6 +439,7 @@ export class RemoteMirror {
           mergeTimer: 0,
           age: 0,
           boost: 0,
+          spawnProtect: (cb[8] ?? 0) / 10,
         });
       }
       w.ejectiles = last.eject.map((e) => ({
@@ -445,10 +459,33 @@ export class RemoteMirror {
     }
     w.food = [...this.food.values()].map((f) => ({ ...f }));
     w.viruses = this.viruses.map((v) => ({ ...v }));
+    w.hotspots = this.hotspots.map((h) => ({
+      ...h,
+      // Clients only mirrored pose; restore a gentle drift after host takeover.
+      vx: h.vx || HOTSPOT.driftSpeed * (Math.random() < 0.5 ? -0.7 : 0.7),
+      vy: h.vy || HOTSPOT.driftSpeed * (Math.random() < 0.5 ? -0.7 : 0.7),
+    }));
+    if (!w.hotspots.length) {
+      const margin = HOTSPOT.radius + 280;
+      for (let i = 0; i < HOTSPOT.count; i++) {
+        const ang = Math.random() * Math.PI * 2;
+        const spd = HOTSPOT.driftSpeed * (0.55 + Math.random() * 0.6);
+        w.hotspots.push({
+          id: maxId + 50 + i,
+          x: margin + Math.random() * (WORLD.width - margin * 2),
+          y: margin + Math.random() * (WORLD.height - margin * 2),
+          vx: Math.cos(ang) * spd,
+          vy: Math.sin(ang) * spd,
+          radius: HOTSPOT.radius * (0.85 + Math.random() * 0.35),
+        });
+      }
+    }
     for (const f of w.food) maxId = Math.max(maxId, f.id);
     for (const v of w.viruses) maxId = Math.max(maxId, v.id);
     for (const o of w.owners) maxId = Math.max(maxId, o.id);
     w.nextId = maxId + 1000;
+    // Mirror only holds AOI-visible food; fill the rest of the arena into sparse bins.
+    w.topUpFood();
     return w;
   }
 }
@@ -459,6 +496,10 @@ function toFood(f: FoodTuple): FoodState {
 
 function toVirus(v: VirusTuple): VirusState {
   return { id: v[0], x: v[1], y: v[2], mass: v[3] };
+}
+
+function toHotspot(h: HotspotTuple): HotspotState {
+  return { id: h[0], x: h[1], y: h[2], vx: 0, vy: 0, radius: h[3] };
 }
 
 function toRoster(r: RosterTuple): RosterEntry {

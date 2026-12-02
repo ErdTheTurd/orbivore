@@ -361,7 +361,9 @@ async function main() {
       if (!prey || !eater) return false;
       w.cells = w.cells.filter((c) => c.ownerId !== preyId || c.id === prey.id);
       prey.mass = 15;
+      prey.spawnProtect = 0;
       eater.mass = 400;
+      eater.spawnProtect = 0;
       eater.x = prey.x;
       eater.y = prey.y;
       return true;
@@ -545,6 +547,8 @@ async function main() {
         const beforePrey = prey.mass;
         const preyId = prey.id;
         eater.mass = Math.max(eater.mass, beforePrey * 3 + 40);
+        eater.spawnProtect = 0;
+        prey.spawnProtect = 0;
         prey.x = eater.x;
         prey.y = eater.y;
         for (let i = 0; i < 8; i++) w.step(new Map());
@@ -593,6 +597,82 @@ async function main() {
     );
     check('solo Team HUD is the two-team board', state.hud.length === 2 && state.hud.every((r) => /%/.test(r)), state.hud.join(' | '));
     await page.screenshot({ path: `${OUT}/teams-solo.png`, fullPage: true });
+    await ctx.close();
+  }
+
+  // Arena pace: bigger map, scaled pellets, spawn protect, hotspots, minimap.
+  {
+    const ctx = await browser.newContext({ viewport: { width: 1280, height: 720 } });
+    const page = await ctx.newPage();
+    await page.goto(BASE, { waitUntil: 'load' });
+    await page.waitForFunction(() => !!window.__orbivore, null, { timeout: 15000 });
+    await page.fill('#nickInput', 'Pace');
+    await page.click('#playBtn');
+    const ok = await waitFor(async () => page.evaluate(() => window.__orbivore.getPhase() === 'playing'), 8000);
+    const stats = await page.evaluate(() => window.__orbivore.getArenaStats());
+    const area = (stats?.width ?? 0) * (stats?.height ?? 0);
+    check('solo pace match starts', ok);
+    check(
+      'arena is ~2–3× prior area (≥ 2.2× of 5200²)',
+      area >= 5200 * 5200 * 2.2,
+      `area=${area} size=${stats?.width}x${stats?.height}`,
+    );
+    check(
+      'pellet budget scales with arena',
+      (stats?.config?.foodBudget ?? 0) >= 3500 && (stats?.food ?? 0) >= 3000,
+      `budget=${stats?.config?.foodBudget} live=${stats?.food}`,
+    );
+    const pellets = await page.evaluate(() => {
+      const g = window.__orbivore.game;
+      const w = g.world;
+      const zoom = g.renderer.camera.zoom;
+      const halfW = 1280 / zoom / 2;
+      const halfH = 720 / zoom / 2;
+      const counts = [];
+      for (let i = 0; i < 200; i++) {
+        const x = halfW + Math.random() * (w.width - 2 * halfW);
+        const y = halfH + Math.random() * (w.height - 2 * halfH);
+        counts.push(w.food.filter((f) => Math.abs(f.x - x) <= halfW && Math.abs(f.y - y) <= halfH).length);
+      }
+      counts.sort((a, b) => a - b);
+      return { p10: counts[20], median: counts[100] };
+    });
+    check(
+      'normal view shows ≥25 pellets (p10 across 200 viewport positions)',
+      pellets.p10 >= 25,
+      `p10=${pellets.p10} median=${pellets.median}`,
+    );
+    check(
+      'base speed is slower than the old 760',
+      (stats?.config?.baseSpeed ?? 999) <= 660,
+      `baseSpeed=${stats?.config?.baseSpeed}`,
+    );
+    check(
+      'spawn protection is active on a fresh player',
+      (stats?.protect ?? 0) > 1.5,
+      `protect=${stats?.protect}`,
+    );
+    check(
+      'ink burs and pellet hotspots exist',
+      (stats?.viruses ?? 0) >= 20 && (stats?.hotspots ?? 0) >= 3,
+      `viruses=${stats?.viruses} hotspots=${stats?.hotspots}`,
+    );
+    await page.screenshot({ path: `${OUT}/arena-pace.png`, fullPage: true });
+    // Zoom out a bit by parking near an ink bur for a second screenshot.
+    await page.evaluate(() => {
+      const w = window.__orbivore.game.world;
+      const bur = w.viruses[0];
+      const pcs = w.playerCells();
+      if (bur && pcs[0]) {
+        pcs[0].x = bur.x - 220;
+        pcs[0].y = bur.y;
+        pcs[0].spawnProtect = 0;
+        pcs[0].mass = 140;
+        pcs[0].displayMass = 140;
+      }
+    });
+    await sleep(400);
+    await page.screenshot({ path: `${OUT}/arena-bur-hotspot.png`, fullPage: true });
     await ctx.close();
   }
 

@@ -1,5 +1,5 @@
 import { Sfx } from './audio/sfx';
-import { TICK_DT, TICK_HZ, type GameMode, type TeamId } from './config';
+import { TICK_DT, TICK_HZ, WORLD, type GameMode, type TeamId } from './config';
 import { Controls } from './input/controls';
 import { botTargetFor, LOBBY_REBROADCAST_MS, NET, ROOM_CAPACITY } from './net/config';
 import { EVENT_KIND, type EventTuple, type LobbyMsg } from './net/protocol';
@@ -227,7 +227,13 @@ export class Game {
     this.world = World.createFresh(' ');
     // Hide the placeholder player so the preview is just bots roaming
     this.world.cells = this.world.cells.filter((c) => !c.isPlayer);
-    this.renderer.camera.snap(2600, 2600, 80, this.renderer.width || 1280, this.renderer.height || 720);
+    this.renderer.camera.snap(
+      WORLD.width * 0.5,
+      WORLD.height * 0.5,
+      80,
+      this.renderer.width || 1280,
+      this.renderer.height || 720,
+    );
   }
 
   beginLoop(): void {
@@ -598,7 +604,13 @@ export class Game {
     if (!this.world) {
       this.world = World.createFresh(' ');
       this.world.cells = this.world.cells.filter((c) => !c.isPlayer);
-      this.renderer.camera.snap(2600, 2600, 80, this.renderer.width || 1280, this.renderer.height || 720);
+      this.renderer.camera.snap(
+      WORLD.width * 0.5,
+      WORLD.height * 0.5,
+      80,
+      this.renderer.width || 1280,
+      this.renderer.height || 720,
+    );
     }
     if (this.phase === 'lobby' && this.world && s.matchPhase === 'lobby') {
       this.accum += dt;

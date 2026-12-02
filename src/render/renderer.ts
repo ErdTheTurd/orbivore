@@ -1,4 +1,4 @@
-import { CELL_PALETTE, PAPER, PHYSICS, VIRUS } from '../config';
+import { CELL_PALETTE, FONT_STACK, PAPER, PHYSICS, VIRUS } from '../config';
 import { lerp } from '../math';
 import type { EjectileState } from '../sim/types';
 import type { World } from '../sim/world';
@@ -243,6 +243,20 @@ export class Renderer {
     const top = this.camera.y - halfH - 40;
     const bottom = this.camera.y + halfH + 40;
 
+    // Soft hotspot washes (paper ochre) so clusters read as destinations.
+    for (const h of world.hotspots) {
+      if (h.x + h.radius < left || h.x - h.radius > right || h.y + h.radius < top || h.y - h.radius > bottom) {
+        continue;
+      }
+      ctx.save();
+      ctx.globalAlpha = this.reducedMotion ? 0.07 : 0.1;
+      ctx.fillStyle = PAPER.ochre;
+      ctx.beginPath();
+      ctx.arc(h.x, h.y, h.radius, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.restore();
+    }
+
     for (const f of world.food) {
       if (f.x < left || f.x > right || f.y < top || f.y > bottom) continue;
       const fr = Math.max(6.5, massToRadius(f.mass) * 1.35);
@@ -284,10 +298,152 @@ export class Renderer {
         },
         true,
       );
+      if ((p.cell.spawnProtect ?? 0) > 0) {
+        this.drawProtectRing(ctx, p.x, p.y, r, p.cell.spawnProtect);
+      }
     }
 
     this.drawMergeGhosts(ctx);
     this.particles.draw(ctx);
+    this.drawEdgeHints(world, left, right, top, bottom);
+    this.drawMinimap(world);
+  }
+
+  private drawProtectRing(
+    ctx: CanvasRenderingContext2D,
+    x: number,
+    y: number,
+    r: number,
+    protect: number,
+  ): void {
+    const t = Math.min(1, protect / 3.6);
+    ctx.save();
+    ctx.globalAlpha = 0.35 + 0.35 * t;
+    ctx.strokeStyle = PAPER.ink;
+    ctx.lineWidth = 2.2;
+    ctx.setLineDash(this.reducedMotion ? [] : [7, 6]);
+    ctx.beginPath();
+    ctx.arc(x, y, r + 7 + (1 - t) * 4, 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.restore();
+  }
+
+  /** Soft edge ticks toward the nearest hotspot / bur when they sit off-screen. */
+  private drawEdgeHints(world: World, left: number, right: number, top: number, bottom: number): void {
+    const ctx = this.ctx;
+    const zoom = this.camera.zoom;
+    const marks: { x: number; y: number; kind: 'hot' | 'bur' }[] = [];
+    for (const h of world.hotspots) {
+      if (h.x >= left && h.x <= right && h.y >= top && h.y <= bottom) continue;
+      marks.push({ x: h.x, y: h.y, kind: 'hot' });
+    }
+    for (const v of world.viruses) {
+      if (v.x >= left && v.x <= right && v.y >= top && v.y <= bottom) continue;
+      const d = Math.hypot(v.x - this.camera.x, v.y - this.camera.y);
+      if (d > 2800) continue;
+      marks.push({ x: v.x, y: v.y, kind: 'bur' });
+    }
+    if (!marks.length) return;
+
+    ctx.save();
+    // Screen space
+    ctx.setTransform(this.dpr, 0, 0, this.dpr, 0, 0);
+    const pad = 18;
+    for (const m of marks) {
+      const sx = (m.x - this.camera.x) * zoom + this.width / 2;
+      const sy = (m.y - this.camera.y) * zoom + this.height / 2;
+      const cx = Math.max(pad, Math.min(this.width - pad, sx));
+      const cy = Math.max(pad, Math.min(this.height - pad, sy));
+      if (Math.abs(cx - sx) < 2 && Math.abs(cy - sy) < 2) continue;
+      ctx.globalAlpha = m.kind === 'hot' ? 0.45 : 0.32;
+      ctx.fillStyle = m.kind === 'hot' ? PAPER.ochre : VIRUS.color;
+      ctx.beginPath();
+      ctx.arc(cx, cy, m.kind === 'hot' ? 5 : 4, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.strokeStyle = PAPER.ink;
+      ctx.lineWidth = 1.4;
+      ctx.stroke();
+    }
+    ctx.restore();
+  }
+
+  private drawMinimap(world: World): void {
+    const ctx = this.ctx;
+    const mapW = Math.min(148, this.width * 0.22);
+    const mapH = mapW;
+    const margin = 14;
+    const x0 = margin;
+    const y0 = this.height - mapH - margin - 8;
+    const sx = mapW / world.width;
+    const sy = mapH / world.height;
+
+    ctx.save();
+    ctx.setTransform(this.dpr, 0, 0, this.dpr, 0, 0);
+
+    // Paper card
+    ctx.fillStyle = PAPER.card;
+    ctx.strokeStyle = PAPER.ink;
+    ctx.lineWidth = 2.5;
+    ctx.beginPath();
+    roundBlob(ctx, x0, y0, mapW, mapH, 10);
+    ctx.fill();
+    ctx.stroke();
+
+    // Arena wash
+    ctx.save();
+    ctx.beginPath();
+    roundBlob(ctx, x0 + 4, y0 + 4, mapW - 8, mapH - 8, 7);
+    ctx.clip();
+    ctx.fillStyle = PAPER.sheet;
+    ctx.fillRect(x0, y0, mapW, mapH);
+
+    // Hotspots as soft ochre discs
+    for (const h of world.hotspots) {
+      ctx.globalAlpha = 0.35;
+      ctx.fillStyle = PAPER.ochre;
+      ctx.beginPath();
+      ctx.arc(x0 + h.x * sx, y0 + h.y * sy, Math.max(3, h.radius * sx * 0.55), 0, Math.PI * 2);
+      ctx.fill();
+    }
+    ctx.globalAlpha = 1;
+
+    // Ink burs
+    ctx.fillStyle = VIRUS.color;
+    for (const v of world.viruses) {
+      ctx.beginPath();
+      ctx.arc(x0 + v.x * sx, y0 + v.y * sy, 2.2, 0, Math.PI * 2);
+      ctx.fill();
+    }
+
+    // Other cells
+    for (const c of world.cells) {
+      const color = CELL_PALETTE[c.color % CELL_PALETTE.length] ?? CELL_PALETTE[0];
+      ctx.fillStyle = color;
+      ctx.globalAlpha = c.isPlayer ? 1 : 0.7;
+      const r = c.isPlayer ? 3.4 : Math.max(1.4, Math.min(2.6, Math.sqrt(c.mass) * 0.18));
+      ctx.beginPath();
+      ctx.arc(x0 + c.x * sx, y0 + c.y * sy, r, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    ctx.globalAlpha = 1;
+
+    // Camera frustum
+    const zoom = this.camera.zoom || 1;
+    const halfW = this.width / zoom / 2;
+    const halfH = this.height / zoom / 2;
+    const fx = x0 + (this.camera.x - halfW) * sx;
+    const fy = y0 + (this.camera.y - halfH) * sy;
+    ctx.strokeStyle = PAPER.ink;
+    ctx.globalAlpha = 0.55;
+    ctx.lineWidth = 1.4;
+    ctx.strokeRect(fx, fy, (halfW * 2) * sx, (halfH * 2) * sy);
+    ctx.restore();
+
+    ctx.fillStyle = PAPER.inkSoft;
+    ctx.font = `700 10px ${FONT_STACK}`;
+    ctx.textAlign = 'left';
+    ctx.fillText('map', x0 + 8, y0 + 14);
+    ctx.restore();
   }
 
   private drawEjectile(ctx: CanvasRenderingContext2D, e: EjectileState, x: number, y: number): void {
@@ -312,6 +468,7 @@ export class Renderer {
     }
   }
 
+  /** Ink burs — torn blotchy stars, not agar-style green spikes. */
   private drawViruses(
     world: World,
     left: number,
@@ -321,44 +478,59 @@ export class Renderer {
   ): void {
     const ctx = this.ctx;
     const r = massToRadius(VIRUS.mass);
-    const bristles = 18;
     for (const v of world.viruses) {
       if (v.x + r < left || v.x - r > right || v.y + r < top || v.y - r > bottom) continue;
       const seed = (v.id * 1103515245 + 12345) >>> 0;
-      const table = handTable(v.id);
+      const lobes = 7 + (seed % 3);
 
       ctx.save();
       ctx.translate(v.x, v.y);
-      traceHand(ctx, r * 0.72, table);
-      ctx.fillStyle = VIRUS.color;
+      ctx.rotate(((seed % 360) * Math.PI) / 180);
+
+      // Soft ochre wash under the bur
+      ctx.beginPath();
+      ctx.fillStyle = 'rgba(239, 178, 74, 0.28)';
+      ctx.arc(0, 0, r * 0.95, 0, Math.PI * 2);
       ctx.fill();
-      ctx.strokeStyle = VIRUS.border;
-      ctx.lineWidth = 3;
+
+      // Irregular ink blot body
+      ctx.beginPath();
+      for (let i = 0; i <= lobes * 2; i++) {
+        const t = i / (lobes * 2);
+        const ang = t * Math.PI * 2;
+        const bulge = i % 2 === 0 ? 1.05 + ((seed >> (i % 8)) & 7) * 0.03 : 0.62 + ((seed + i) % 5) * 0.025;
+        const rr = r * bulge * 0.78;
+        const x = Math.cos(ang) * rr;
+        const y = Math.sin(ang) * rr;
+        if (i === 0) ctx.moveTo(x, y);
+        else ctx.lineTo(x, y);
+      }
+      ctx.closePath();
+      ctx.fillStyle = mixHex(VIRUS.color, VIRUS.wash, 0.18);
+      ctx.fill();
+      ctx.strokeStyle = VIRUS.ink;
+      ctx.lineWidth = 2.6;
       ctx.lineJoin = 'round';
       ctx.stroke();
 
-      for (let i = 0; i < bristles; i++) {
-        const jitter = ((seed >> (i % 16)) & 15) / 15;
-        const ang = (i / bristles) * Math.PI * 2 + jitter * 0.18;
-        const tip = r * (1.05 + ((seed + i * 97) % 7) * 0.04);
-        const base = r * 0.62;
-        const half = 0.11 + ((seed + i) % 5) * 0.012;
-        const tx = Math.cos(ang) * tip;
-        const ty = Math.sin(ang) * tip;
-        const bx1 = Math.cos(ang - half) * base;
-        const by1 = Math.sin(ang - half) * base;
-        const bx2 = Math.cos(ang + half) * base;
-        const by2 = Math.sin(ang + half) * base;
+      // Inner torn hole
+      ctx.beginPath();
+      const table = handTable(v.id + 17);
+      traceHand(ctx, r * 0.28, table);
+      ctx.fillStyle = PAPER.paper;
+      ctx.fill();
+      ctx.strokeStyle = VIRUS.ink;
+      ctx.lineWidth = 1.8;
+      ctx.stroke();
+
+      // A few ink flecks
+      for (let i = 0; i < 5; i++) {
+        const ang = ((seed + i * 47) % 360) * (Math.PI / 180);
+        const d = r * (0.35 + ((seed + i * 13) % 5) * 0.06);
         ctx.beginPath();
-        ctx.moveTo(bx1, by1);
-        ctx.lineTo(tx, ty);
-        ctx.lineTo(bx2, by2);
-        ctx.closePath();
-        ctx.fillStyle = i % 3 === 0 ? mixHex(VIRUS.color, PAPER.ink, 0.3) : VIRUS.color;
+        ctx.fillStyle = i % 2 ? VIRUS.ink : mixHex(VIRUS.color, VIRUS.ink, 0.4);
+        ctx.arc(Math.cos(ang) * d, Math.sin(ang) * d, 2 + (i % 3), 0, Math.PI * 2);
         ctx.fill();
-        ctx.strokeStyle = VIRUS.border;
-        ctx.lineWidth = 1.5;
-        ctx.stroke();
       }
       ctx.restore();
     }
@@ -378,3 +550,25 @@ export class Renderer {
 function clamp01(n: number): number {
   return Math.max(0, Math.min(1, n));
 }
+
+function roundBlob(
+  ctx: CanvasRenderingContext2D,
+  x: number,
+  y: number,
+  w: number,
+  h: number,
+  r: number,
+): void {
+  const rr = Math.min(r, w / 2, h / 2);
+  ctx.moveTo(x + rr, y);
+  ctx.lineTo(x + w - rr, y);
+  ctx.quadraticCurveTo(x + w, y, x + w, y + rr);
+  ctx.lineTo(x + w, y + h - rr);
+  ctx.quadraticCurveTo(x + w, y + h, x + w - rr, y + h);
+  ctx.lineTo(x + rr, y + h);
+  ctx.quadraticCurveTo(x, y + h, x, y + h - rr);
+  ctx.lineTo(x, y + rr);
+  ctx.quadraticCurveTo(x, y, x + rr, y);
+  ctx.closePath();
+}
+

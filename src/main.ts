@@ -4,7 +4,7 @@ import '@fontsource/baloo-2/700.css';
 import '@fontsource/baloo-2/800.css';
 import './styles.css';
 
-import { CELL_PALETTE, TEAM, type GameMode } from './config';
+import { CELL_PALETTE, FOOD, PHYSICS, TEAM, VIRUS, WORLD, type GameMode } from './config';
 import { Game, type LobbyInfo } from './game';
 import { sanitizePlayerName, splitBotLabel } from './sim/names';
 import { mountInkPanels } from './ui/ink';
@@ -92,7 +92,7 @@ function mount(): void {
         <button class="btn btn-ghost solo-btn" id="playBtn" type="button">Solo</button>
         <p class="hints">
           Mouse to move · <kbd>Space</kbd> split · <kbd>W</kbd> eject · <kbd>F</kbd> FPS<br />
-          Avoid green thorns · Mobile: drag + on-screen buttons<br />
+          Steer clear of ink burs · Mobile: drag + on-screen buttons<br />
           Online rooms hold up to 12 players. No chat, no accounts, nothing stored.
         </p>
       </div>
@@ -459,6 +459,27 @@ function mount(): void {
     getLeaderboard: () => game.world?.leaderboard(10) ?? [],
     getTeamTotals: () => game.world?.teamTotals() ?? [],
     getLobby: () => game.lobbyInfo(),
+    getArenaStats: () => {
+      const w = game.world;
+      if (!w) return null;
+      const pcs = w.playerCells();
+      return {
+        width: w.width,
+        height: w.height,
+        food: w.food.length,
+        viruses: w.viruses.length,
+        hotspots: w.hotspots.length,
+        protect: pcs.reduce((m, c) => Math.max(m, c.spawnProtect ?? 0), 0),
+        config: {
+          worldW: WORLD.width,
+          worldH: WORLD.height,
+          foodBudget: FOOD.count,
+          virusBudget: VIRUS.count,
+          baseSpeed: PHYSICS.baseSpeed,
+          speedMassExponent: PHYSICS.speedMassExponent,
+        },
+      };
+    },
     startNow: () => game.requestStartNow(),
     shortenLobby: (ms: number) => game.shortenLobby(ms),
     split: () => game.controls.queueSplit(),

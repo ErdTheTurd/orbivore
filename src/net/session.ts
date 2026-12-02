@@ -1,8 +1,8 @@
 import { createClient, type RealtimeChannel, type SupabaseClient } from '@supabase/supabase-js';
-import type { InputIntent, World } from '../sim/world';
-import type { SimEvent } from '../sim/types';
+import { massToRadius, type InputIntent, type World } from '../sim/world';
+import type { FoodState, SimEvent } from '../sim/types';
 import type { GameMode, TeamId } from '../config';
-import { TEAM } from '../config';
+import { CAMERA, NET_AOI, PLAYER, TEAM } from '../config';
 import {
   JOIN_TIMEOUT_MS,
   LOBBY_MS,
@@ -20,6 +20,7 @@ import {
   ejectTuple,
   eventTuples,
   foodTuple,
+  hotspotTuple,
   rosterFor,
   virusTuple,
   type ActionKind,
@@ -103,6 +104,7 @@ export class OnlineSession {
   private respawnQueue: string[] = [];
   private pendingEvents: EventTuple[] = [];
   private knownFood = new Set<number>();
+  private humanFocus = new Map<number, HumanFocus>();
   private forceFull = true;
   private lastFullAt = 0;
   private lastSent = { dx: 0, dy: 0, at: 0 };
@@ -464,15 +466,18 @@ export class OnlineSession {
     for (const o of world.owners) if (o.sid) sidByOwner.set(o.id, o.sid);
     const sidOf = (ownerId: number) => sidByOwner.get(ownerId) ?? '';
 
-    const live = new Set<number>();
+    // Cull food to the union of human interest radii so large arenas stay cheap.
+    const visible = foodInHumanAoi(world, this.humanFocus);
     const fa: FoodTuple[] = [];
-    for (const f of world.food) {
-      live.add(f.id);
-      if (!full && !this.knownFood.has(f.id)) fa.push(foodTuple(f));
+    if (!full) {
+      for (const f of visible) {
+        if (!this.knownFood.has(f.id)) fa.push(foodTuple(f));
+      }
     }
+    const visibleIds = new Set(visible.map((f) => f.id));
     const fr: number[] = [];
     if (!full) {
-      for (const id of this.knownFood) if (!live.has(id)) fr.push(id);
+      for (const id of this.knownFood) if (!visibleIds.has(id)) fr.push(id);
     }
 
     const msg: SnapshotMsg = {
@@ -484,16 +489,79 @@ export class OnlineSession {
       fa: full ? [] : fa,
       fr,
       ev: this.pendingEvents,
+      hs: world.hotspots.map(hotspotTuple),
     };
     if (full) {
-      msg.full = { f: world.food.map(foodTuple), v: world.viruses.map(virusTuple) };
+      msg.full = { f: visible.map(foodTuple), v: world.viruses.map(virusTuple) };
       this.lastFullAt = now;
       this.forceFull = false;
     }
-    this.knownFood = live;
+    this.knownFood = visibleIds;
     this.pendingEvents = [];
     void this.channel.send({ type: 'broadcast', event: 'snap', payload: msg });
   }
+}
+
+interface HumanFocus {
+  x: number;
+  y: number;
+  mass: number;
+  spread: number;
+}
+
+/**
+ * Radius around a human's focus that covers what their camera can show: the zoomed-out
+ * width (mass view or the framed spread of their cells), reached to the corner of a tall
+ * phone viewport, plus a food pad so pellets stream in before they are on screen.
+ */
+function aoiRadius(focus: HumanFocus): number {
+  const massView = PLAYER.viewBase + Math.sqrt(Math.max(focus.mass, 1)) * 38;
+  const extent = Math.max(massView, focus.spread * 2 * CAMERA.framePad);
+  return Math.max(NET_AOI.minRadius, extent * NET_AOI.reach + NET_AOI.foodPad);
+}
+
+/**
+ * Food inside any human's view: one room-wide AOI shared by every client. Humans without
+ * cells (dead or spectating) keep their last known focus so their view still streams food.
+ */
+function foodInHumanAoi(world: World, focus: Map<number, HumanFocus>): FoodState[] {
+  const hubs: { x: number; y: number; r2: number }[] = [];
+  const humanIds = new Set<number>();
+  for (const o of world.owners) {
+    if (!o.isPlayer) continue;
+    humanIds.add(o.id);
+    const mine = world.cells.filter((c) => c.ownerId === o.id);
+    if (mine.length) {
+      let mx = 0;
+      let my = 0;
+      let m = 0;
+      for (const c of mine) {
+        mx += c.x * c.mass;
+        my += c.y * c.mass;
+        m += c.mass;
+      }
+      mx /= m;
+      my /= m;
+      let spread = 0;
+      for (const c of mine) {
+        spread = Math.max(spread, Math.hypot(c.x - mx, c.y - my) + massToRadius(c.mass));
+      }
+      focus.set(o.id, { x: mx, y: my, mass: m, spread });
+    }
+    const f = focus.get(o.id);
+    if (!f) continue;
+    const r = aoiRadius(f);
+    hubs.push({ x: f.x, y: f.y, r2: r * r });
+  }
+  for (const id of focus.keys()) if (!humanIds.has(id)) focus.delete(id);
+  if (!hubs.length) {
+    // Lobby / empty: stream a modest center slice so clients still warm the field.
+    const cx = world.width * 0.5;
+    const cy = world.height * 0.5;
+    const r2 = NET_AOI.minRadius * NET_AOI.minRadius;
+    hubs.push({ x: cx, y: cy, r2 });
+  }
+  return world.food.filter((f) => hubs.some((h) => (f.x - h.x) ** 2 + (f.y - h.y) ** 2 <= h.r2));
 }
 
 function subscribeWithin(ch: RealtimeChannel, ms: number): Promise<boolean> {
