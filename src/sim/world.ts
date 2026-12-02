@@ -671,7 +671,7 @@ export class World {
     this.ejectiles = this.ejectiles.filter((e) => e.alive);
   }
 
-  /** Oversized cells that hit a thorn bush burst into outward pieces. */
+  /** Oversized cells that hit an ink bur burst into outward pieces. */
   private handleViruses(): void {
     const vr = massToRadius(VIRUS.mass);
     const popped = new Set<number>();

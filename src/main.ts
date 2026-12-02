@@ -92,7 +92,7 @@ function mount(): void {
         <button class="btn btn-ghost solo-btn" id="playBtn" type="button">Solo</button>
         <p class="hints">
           Mouse to move · <kbd>Space</kbd> split · <kbd>W</kbd> eject · <kbd>F</kbd> FPS<br />
-          Avoid green thorns · Mobile: drag + on-screen buttons<br />
+          Steer clear of ink burs · Mobile: drag + on-screen buttons<br />
           Online rooms hold up to 12 players. No chat, no accounts, nothing stored.
         </p>
       </div>
