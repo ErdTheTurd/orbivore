@@ -46,11 +46,20 @@ export interface InputMsg {
   dy: number;
 }
 
-export type ActionKind = 'split' | 'eject' | 'respawn';
+export type ActionKind = 'split' | 'eject' | 'respawn' | 'start';
 
 export interface ActionMsg {
   s: string;
   a: ActionKind;
+}
+
+export type MatchPhase = 'lobby' | 'playing';
+
+/** Host-owned room phase. `startsAt` is a Date.now() wall-clock deadline shared by every client. */
+export interface LobbyMsg {
+  h: string;
+  phase: MatchPhase;
+  startsAt: number;
 }
 
 export interface PresenceMeta {
