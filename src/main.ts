@@ -1,11 +1,13 @@
-import '@fontsource/outfit/400.css';
-import '@fontsource/outfit/600.css';
-import '@fontsource/outfit/700.css';
-import '@fontsource/outfit/800.css';
+import '@fontsource/baloo-2/500.css';
+import '@fontsource/baloo-2/600.css';
+import '@fontsource/baloo-2/700.css';
+import '@fontsource/baloo-2/800.css';
 import './styles.css';
 
 import { Game, type LobbyInfo } from './game';
 import { sanitizePlayerName, splitBotLabel } from './sim/names';
+import { mountInkPanels } from './ui/ink';
+import { wordmarkSvg } from './ui/wordmark';
 
 const NICK_KEY = 'orbivore_nick';
 
@@ -42,10 +44,10 @@ function mount(): void {
   app.innerHTML = `
     <canvas id="game" aria-label="Orbivore arena"></canvas>
     <div class="hud" id="hud" hidden>
-      <div class="mass-chip" id="massChip">Mass 0</div>
+      <div class="mass-chip" id="massChip" data-ink="chip" data-ink-seed="37">Mass 0</div>
       <div class="room-chip" id="roomChip" hidden></div>
       <button class="mute-btn" id="muteBtn" type="button" aria-label="Toggle mute">Sound Off</button>
-      <div class="leaderboard" id="leaderboard">
+      <div class="leaderboard" id="leaderboard" data-ink="leader" data-ink-seed="23">
         <h2>Leaders</h2>
         <ol id="leaderList"></ol>
       </div>
@@ -58,12 +60,25 @@ function mount(): void {
           <div class="joy-knob"></div>
         </div>
       </div>
-      <button class="touch-btn eject" id="ejectBtn" type="button">EJECT</button>
-      <button class="touch-btn split" id="splitBtn" type="button">SPLIT</button>
+      <button class="touch-btn eject" id="ejectBtn" type="button" aria-label="Eject">
+        <svg class="t-ico" viewBox="0 0 32 32" aria-hidden="true">
+          <circle cx="12" cy="20" r="6" fill="#e0623d" stroke="#2b2622" stroke-width="2.2"/>
+          <path d="M19 13Q24 8 27 5M22 5H27.5V10.5" fill="none" stroke="#2b2622" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/>
+        </svg>
+        <span>Eject</span>
+      </button>
+      <button class="touch-btn split" id="splitBtn" type="button" aria-label="Split">
+        <svg class="t-ico" viewBox="0 0 32 32" aria-hidden="true">
+          <circle cx="10" cy="16" r="7" fill="#fbf7ec" stroke="#2b2622" stroke-width="2.2"/>
+          <circle cx="23" cy="16" r="7" fill="#fbf7ec" stroke="#2b2622" stroke-width="2.2"/>
+          <path d="M16 4L13.5 10L18.5 14.5L14 22L17.5 28" fill="none" stroke="#2b2622" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+        </svg>
+        <span>Split</span>
+      </button>
     </div>
     <section class="screen" id="menuScreen">
-      <div class="screen-card">
-        <h1 class="brand" aria-label="Orbivore">Orbivore</h1>
+      <div class="screen-card" data-ink="menu" data-ink-seed="11">
+        <h1 class="brand">${wordmarkSvg()}</h1>
         <p class="tagline">Eat. Grow. Don't get eaten.</p>
         <div class="nick-row">
           <input id="nickInput" maxlength="16" placeholder="Nickname" autocomplete="off" spellcheck="false" />
@@ -78,7 +93,7 @@ function mount(): void {
       </div>
     </section>
     <section class="screen" id="lobbyScreen" hidden>
-      <div class="screen-card lobby-card">
+      <div class="screen-card lobby-card" data-ink="lobby" data-ink-seed="41">
         <p class="lobby-kicker" id="lobbyRoom">Room</p>
         <h2 class="lobby-title">Waiting room</h2>
         <p class="tagline" id="lobbyBlurb">Humans gather here. Bots fill in when the match starts.</p>
@@ -92,7 +107,7 @@ function mount(): void {
       </div>
     </section>
     <section class="screen" id="deathScreen" hidden>
-      <div class="screen-card">
+      <div class="screen-card death-card" data-ink="menu" data-ink-seed="53">
         <h2 class="death-title">Absorbed</h2>
         <p class="tagline">You got eaten. Try again?</p>
         <div class="stats">
@@ -108,6 +123,7 @@ function mount(): void {
     </section>
   `;
 
+  mountInkPanels(app);
   const canvas = app.querySelector<HTMLCanvasElement>('#game')!;
   const menuScreen = app.querySelector<HTMLElement>('#menuScreen')!;
   const lobbyScreen = app.querySelector<HTMLElement>('#lobbyScreen')!;
@@ -140,6 +156,7 @@ function mount(): void {
 
   nickInput.value = loadNick();
   canvas.tabIndex = -1;
+  void document.fonts.load('700 16px "Baloo 2"');
 
   const game = new Game(canvas);
   game.setReducedMotion(matchMedia('(prefers-reduced-motion: reduce)').matches);

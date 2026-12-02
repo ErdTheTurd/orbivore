@@ -1,14 +1,23 @@
+/* Paper-and-ink system: flat fills, hard offset shadows, slightly uneven
+   corners and hand-drawn underlines. No gradients, glows or blur. */
 :root {
-  --arena: #f2f3f0;
-  --ink: #1a1a1a;
-  --mute: #5c6570;
-  --panel: rgba(24, 28, 32, 0.82);
-  --panel-edge: rgba(255, 255, 255, 0.14);
-  --accent: #2b6cb0;
-  --danger: #c53030;
-  --card: #ffffff;
-  --border: #d5d8d2;
-  --font: 'Outfit', system-ui, sans-serif;
+  --paper: #f4efe2;
+  --card: #fbf7ec;
+  --sheet: #efe7d3;
+  --ink: #2b2622;
+  --ink-soft: #6f655a;
+  --ochre: #efb24a;
+  --ochre-tint: #f6deab;
+  --vermilion: #e0623d;
+  --cornflower: #4f78b8;
+  --danger: #b8402a;
+  --font: 'Baloo 2', system-ui, sans-serif;
+  --blob-a: 16px 12px 15px 13px / 13px 16px 12px 15px;
+  --blob-b: 10px 14px 11px 13px / 13px 10px 14px 11px;
+  --blob-c: 22px 18px 20px 16px / 16px 20px 18px 22px;
+  --rule: 2.5px solid var(--ink);
+  --hard: 3px 4px 0 var(--ink);
+  --underline: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='120' height='9' viewBox='0 0 120 9'%3E%3Cpath d='M2 6 C 26 2, 52 8, 80 4 S 112 5, 118 3' stroke='%232b2622' stroke-width='2.6' fill='none' stroke-linecap='round'/%3E%3C/svg%3E");
   color-scheme: light;
 }
 
@@ -23,9 +32,10 @@ body {
   width: 100%;
   height: 100%;
   overflow: hidden;
-  background: var(--arena);
+  background: var(--paper);
   color: var(--ink);
   font-family: var(--font);
+  font-weight: 500;
   user-select: none;
   touch-action: none;
 }
@@ -60,22 +70,20 @@ canvas#game {
   right: max(16px, env(safe-area-inset-right));
   min-width: 248px;
   max-width: min(320px, calc(100vw - 32px));
-  padding: 16px 18px;
-  border-radius: 12px;
-  background:
-    linear-gradient(165deg, rgba(42, 48, 56, 0.92), rgba(22, 26, 30, 0.88));
-  color: #fff;
-  border: 1px solid var(--panel-edge);
-  box-shadow: 0 10px 28px rgba(20, 28, 24, 0.12);
+  padding: 14px 18px 12px;
+  font-size: 15px;
 }
 
 .leaderboard h2 {
-  margin: 0 0 12px;
-  font-size: 14px;
+  margin: 0 0 10px;
+  font-size: 16px;
   font-weight: 800;
-  letter-spacing: 0.06em;
+  letter-spacing: 0.04em;
   text-transform: uppercase;
-  color: #fff;
+  color: var(--ink);
+  display: inline-block;
+  padding-bottom: 6px;
+  background: var(--underline) no-repeat left bottom / 100% 9px;
 }
 
 .leaderboard ol {
@@ -89,12 +97,15 @@ canvas#game {
   justify-content: space-between;
   gap: 16px;
   font-size: 15px;
-  line-height: 1.4;
-  padding: 4px 0;
-  color: #fff;
+  line-height: 1.35;
+  padding: 3px 6px;
+  margin: 0 -6px;
+  color: var(--ink);
+  border-radius: var(--blob-b);
 }
 
 .leaderboard li.you {
+  background: var(--ochre-tint);
   font-weight: 800;
 }
 
@@ -104,78 +115,84 @@ canvas#game {
 }
 
 .leaderboard .bot-tag {
-  font-size: 0.78em;
+  font-size: 0.8em;
   font-weight: 700;
   letter-spacing: 0.02em;
-  color: rgba(255, 255, 255, 0.58);
+  color: var(--ink-soft);
 }
 
 .mass-chip {
   position: absolute;
   bottom: max(18px, env(safe-area-inset-bottom));
   left: max(18px, env(safe-area-inset-left));
-  padding: 12px 16px;
-  border-radius: 12px;
-  background:
-    linear-gradient(165deg, rgba(42, 48, 56, 0.92), rgba(22, 26, 30, 0.88));
-  color: #fff;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 16px 8px 12px;
   font-weight: 800;
-  font-size: 18px;
-  border: 1px solid var(--panel-edge);
-  box-shadow: 0 8px 22px rgba(20, 28, 24, 0.12);
+  font-size: 19px;
+  font-variant-numeric: tabular-nums;
+  border: var(--rule);
+  border-radius: var(--blob-c);
+  background: var(--card);
+  box-shadow: var(--hard);
+}
+
+.mass-chip::before {
+  content: '';
+  width: 16px;
+  height: 16px;
+  border-radius: 52% 48% 55% 45% / 48% 55% 45% 52%;
+  background: var(--ochre);
+  border: 2px solid var(--ink);
 }
 
 .room-chip {
   position: absolute;
   top: max(16px, env(safe-area-inset-top));
   left: max(16px, env(safe-area-inset-left));
-  padding: 10px 14px;
-  border-radius: 12px;
-  background:
-    linear-gradient(165deg, rgba(42, 48, 56, 0.92), rgba(22, 26, 30, 0.88));
-  color: #fff;
-  font-size: 14px;
-  font-weight: 800;
+  padding: 6px 14px 5px;
+  font-size: 15px;
+  font-weight: 700;
   font-variant-numeric: tabular-nums;
-  border: 1px solid var(--panel-edge);
-  box-shadow: 0 8px 22px rgba(20, 28, 24, 0.12);
+  border: var(--rule);
+  border-radius: var(--blob-b);
+  background: var(--card);
+  box-shadow: var(--hard);
 }
 
 .fps-chip {
   position: absolute;
   bottom: max(18px, env(safe-area-inset-bottom));
   right: max(18px, env(safe-area-inset-right));
-  padding: 10px 14px;
-  border-radius: 12px;
-  background:
-    linear-gradient(165deg, rgba(42, 48, 56, 0.92), rgba(22, 26, 30, 0.88));
-  color: #fff;
-  font-size: 14px;
-  font-weight: 800;
+  padding: 6px 14px 5px;
+  font-size: 15px;
+  font-weight: 700;
   font-variant-numeric: tabular-nums;
-  border: 1px solid var(--panel-edge);
-  box-shadow: 0 8px 22px rgba(20, 28, 24, 0.12);
+  border: var(--rule);
+  border-radius: var(--blob-b);
+  background: var(--card);
+  box-shadow: var(--hard);
 }
 
 .mute-btn {
   position: absolute;
   top: max(16px, env(safe-area-inset-top));
   left: max(16px, env(safe-area-inset-left));
-  border: 1px solid var(--panel-edge);
-  background:
-    linear-gradient(165deg, rgba(42, 48, 56, 0.92), rgba(22, 26, 30, 0.88));
-  color: #fff;
-  border-radius: 12px;
-  padding: 12px 16px;
+  padding: 6px 14px 5px;
   font-family: var(--font);
-  font-weight: 800;
+  font-weight: 700;
   font-size: 15px;
+  color: var(--ink);
+  border: var(--rule);
+  border-radius: var(--blob-b);
+  background: var(--card);
+  box-shadow: var(--hard);
   cursor: pointer;
-  box-shadow: 0 8px 22px rgba(20, 28, 24, 0.1);
 }
 
 .mute-btn:hover {
-  background: rgba(18, 22, 26, 0.94);
+  background: var(--ochre-tint);
 }
 
 .toast {
@@ -183,14 +200,14 @@ canvas#game {
   left: 50%;
   bottom: max(88px, calc(env(safe-area-inset-bottom) + 72px));
   transform: translateX(-50%);
-  padding: 10px 16px;
-  border-radius: 10px;
-  background:
-    linear-gradient(165deg, rgba(42, 48, 56, 0.92), rgba(22, 26, 30, 0.88));
-  color: #fff;
+  padding: 8px 16px 7px;
   font-weight: 700;
-  font-size: 14px;
-  border: 1px solid var(--panel-edge);
+  font-size: 15px;
+  color: var(--ink);
+  background: var(--card);
+  border: var(--rule);
+  border-radius: var(--blob-a);
+  box-shadow: var(--hard);
   opacity: 0;
   pointer-events: none;
   transition: opacity 0.15s ease;
@@ -216,16 +233,29 @@ canvas#game {
 .touch-btn {
   pointer-events: auto;
   position: absolute;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 1px;
   width: 70px;
   height: 70px;
-  border-radius: 50%;
-  border: 2px solid rgba(0, 0, 0, 0.35);
-  background: rgba(255, 255, 255, 0.72);
+  border-radius: 52% 48% 50% 50% / 50% 52% 48% 50%;
+  border: var(--rule);
+  background: var(--card);
   color: var(--ink);
   font-family: var(--font);
-  font-weight: 700;
+  font-weight: 800;
   font-size: 12px;
+  letter-spacing: 0.04em;
+  box-shadow: var(--hard);
   bottom: max(24px, env(safe-area-inset-bottom));
+}
+
+.t-ico {
+  width: 30px;
+  height: 30px;
+  overflow: visible;
 }
 
 .touch-btn.split {
@@ -237,7 +267,9 @@ canvas#game {
 }
 
 .touch-btn:active {
-  background: rgba(255, 255, 255, 0.92);
+  background: var(--ochre-tint);
+  transform: translate(2px, 2px);
+  box-shadow: 1px 2px 0 var(--ink);
 }
 
 .joy-zone {
@@ -251,9 +283,9 @@ canvas#game {
   width: 110px;
   height: 110px;
   margin: -55px 0 0 -55px;
-  border-radius: 50%;
-  border: 2px solid rgba(0, 0, 0, 0.2);
-  background: rgba(255, 255, 255, 0.35);
+  border-radius: 52% 48% 50% 50% / 50% 52% 48% 50%;
+  border: 2px dashed var(--ink-soft);
+  background: rgba(251, 247, 236, 0.55);
   opacity: 0;
 }
 
@@ -267,9 +299,9 @@ canvas#game {
   top: 50%;
   width: 44px;
   height: 44px;
-  border-radius: 50%;
-  background: #3b82f6;
-  border: 2px solid #1e3a8a;
+  border-radius: 50% 46% 52% 48% / 48% 52% 46% 50%;
+  background: var(--vermilion);
+  border: 2.5px solid var(--ink);
   transform: translate(-50%, -50%);
 }
 
@@ -280,7 +312,7 @@ canvas#game {
   display: grid;
   place-items: center;
   padding: 24px;
-  background: rgba(244, 244, 242, 0.28);
+  background: rgba(244, 239, 226, 0.6);
   opacity: 1;
   transition: opacity 0.25s ease, visibility 0.25s;
 }
@@ -293,70 +325,98 @@ canvas#game {
 }
 
 .screen-card {
-  width: min(360px, 100%);
+  position: relative;
+  width: min(372px, 100%);
   text-align: center;
+  padding: 26px 26px 22px;
   background: var(--card);
-  border: 1px solid var(--border);
-  border-radius: 8px;
-  padding: 28px 24px 22px;
+  border: var(--rule);
+  border-radius: var(--blob-c);
+  box-shadow: 5px 6px 0 var(--ink);
+  transform: rotate(-0.6deg);
 }
 
+.screen-card.lobby-card {
+  transform: rotate(0.5deg);
+}
+
+.screen-card.death-card {
+  transform: rotate(-0.4deg);
+}
+
+/* Hand-lettered wordmark: an inline SVG (ui/wordmark.ts) with a cell for the O. */
 .brand {
-  margin: 0 0 6px;
-  font-family: var(--font);
-  font-weight: 800;
-  font-size: clamp(34px, 9vw, 48px);
-  line-height: 1.1;
-  letter-spacing: -0.02em;
-  color: var(--ink);
+  display: block;
+  margin: 2px 0 6px;
+}
+
+.wordmark {
+  display: block;
+  width: min(268px, 70vw);
+  height: auto;
+  margin: 0 auto;
+  overflow: visible;
 }
 
 .tagline {
-  margin: 0 0 20px;
-  color: var(--mute);
-  font-size: 14px;
-  line-height: 1.4;
+  margin: 0 0 18px;
+  color: var(--ink-soft);
+  font-size: 16px;
+  font-weight: 600;
+  line-height: 1.3;
 }
 
 .nick-row {
   display: flex;
   gap: 8px;
-  margin-bottom: 14px;
+  margin-bottom: 12px;
 }
 
 .nick-row input {
   flex: 1;
-  border-radius: 6px;
-  border: 1px solid var(--border);
+  min-width: 0;
+  border: var(--rule);
+  border-radius: var(--blob-b);
   background: #fff;
   color: var(--ink);
-  padding: 11px 12px;
+  padding: 9px 12px 8px;
   font-family: var(--font);
-  font-size: 15px;
+  font-weight: 600;
+  font-size: 17px;
   outline: none;
 }
 
 .nick-row input:focus {
-  border-color: var(--accent);
+  box-shadow: 0 0 0 3px var(--ochre);
 }
 
 .btn {
-  border: 1px solid transparent;
-  border-radius: 6px;
-  padding: 11px 18px;
+  position: relative;
+  border: var(--rule);
+  border-radius: var(--blob-b);
+  padding: 9px 18px 8px;
   font-family: var(--font);
-  font-weight: 700;
-  font-size: 15px;
+  font-weight: 800;
+  font-size: 17px;
+  line-height: 1.1;
+  color: var(--ink);
+  background: var(--card);
+  box-shadow: var(--hard);
   cursor: pointer;
+  transition: transform 0.08s ease, box-shadow 0.08s ease, background-color 0.12s ease;
+}
+
+.btn:active:not(:disabled) {
+  transform: translate(2px, 2px);
+  box-shadow: 1px 2px 0 var(--ink);
 }
 
 .btn-primary {
-  background: var(--accent);
-  color: #fff;
+  background: var(--ochre);
 }
 
-.btn-primary:hover {
-  background: #245a96;
+.btn-primary:hover:not(:disabled) {
+  background: #f6c66f;
 }
 
 .btn:disabled {
@@ -364,40 +424,49 @@ canvas#game {
   cursor: progress;
 }
 
+.btn-ghost {
+  background: var(--card);
+}
+
+.btn-ghost:hover:not(:disabled) {
+  background: var(--sheet);
+}
+
 .solo-btn {
   width: 100%;
   margin-bottom: 14px;
 }
 
-.btn-ghost {
-  background: #fff;
-  color: var(--mute);
-  border-color: var(--border);
-}
-
 .hints {
   margin: 0;
-  color: var(--mute);
-  font-size: 12px;
-  line-height: 1.5;
+  color: var(--ink-soft);
+  font-size: 14px;
+  font-weight: 600;
+  line-height: 1.45;
 }
 
 .hints kbd {
   display: inline-block;
-  padding: 0 5px;
-  border-radius: 3px;
-  border: 1px solid #ccc;
-  background: #f7f7f5;
+  padding: 0 6px 1px;
+  border: 2px solid var(--ink);
+  border-radius: 6px 5px 7px 5px;
+  background: var(--sheet);
+  color: var(--ink);
   font-family: var(--font);
-  font-size: 11px;
+  font-size: 13px;
+  font-weight: 700;
 }
 
 .death-title {
+  display: inline-block;
   font-family: var(--font);
-  font-size: clamp(28px, 7vw, 40px);
+  font-size: clamp(32px, 8vw, 42px);
+  line-height: 1.1;
   margin: 0 0 6px;
   color: var(--danger);
   font-weight: 800;
+  background: var(--underline) no-repeat center bottom / 100% 9px;
+  padding-bottom: 8px;
 }
 
 .stats {
@@ -408,29 +477,31 @@ canvas#game {
 }
 
 .stat {
-  padding: 10px 8px;
-  border-radius: 6px;
-  background: #f7f7f5;
-  border: 1px solid var(--border);
+  padding: 9px 6px 7px;
+  border: 2px solid var(--ink);
+  border-radius: var(--blob-b);
+  background: var(--sheet);
 }
 
 .stat .label {
   display: block;
-  color: var(--mute);
-  font-size: 10px;
-  letter-spacing: 0.06em;
+  color: var(--ink-soft);
+  font-size: 13px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
   text-transform: uppercase;
-  margin-bottom: 4px;
+  margin-bottom: 2px;
 }
 
 .stat .value {
   font-weight: 800;
-  font-size: 18px;
+  font-size: 22px;
+  font-variant-numeric: tabular-nums;
 }
 
 .actions {
   display: flex;
-  gap: 8px;
+  gap: 10px;
   justify-content: center;
   flex-wrap: wrap;
 }
@@ -446,39 +517,41 @@ canvas#game {
 }
 
 .lobby-kicker {
-  margin: 0 0 4px;
-  font-size: 12px;
-  font-weight: 700;
-  letter-spacing: 0.08em;
+  margin: 0 0 2px;
+  font-size: 14px;
+  font-weight: 800;
+  letter-spacing: 0.06em;
   text-transform: uppercase;
-  color: var(--mute);
+  color: var(--ink-soft);
 }
 
 .lobby-title {
+  display: inline-block;
   margin: 0 0 6px;
   font-family: var(--font);
   font-weight: 800;
-  font-size: clamp(26px, 6vw, 34px);
-  letter-spacing: -0.02em;
+  font-size: clamp(28px, 6vw, 36px);
+  line-height: 1.1;
   color: var(--ink);
+  background: var(--underline) no-repeat center bottom / 100% 9px;
+  padding-bottom: 8px;
 }
 
 .lobby-timer {
-  margin: 8px auto 4px;
+  margin: 10px auto 2px;
   font-family: var(--font);
   font-weight: 800;
-  font-size: clamp(40px, 10vw, 56px);
+  font-size: clamp(44px, 11vw, 60px);
   line-height: 1;
-  letter-spacing: -0.03em;
-  color: var(--accent);
+  color: var(--vermilion);
   font-variant-numeric: tabular-nums;
 }
 
 .lobby-count {
-  margin: 0 0 14px;
-  color: var(--mute);
-  font-size: 13px;
-  font-weight: 600;
+  margin: 0 0 12px;
+  color: var(--ink-soft);
+  font-size: 15px;
+  font-weight: 700;
 }
 
 .lobby-list {
@@ -487,9 +560,9 @@ canvas#game {
   padding: 0;
   max-height: 220px;
   overflow: auto;
-  border: 1px solid var(--border);
-  border-radius: 8px;
-  background: #fafaf8;
+  border: var(--rule);
+  border-radius: var(--blob-a);
+  background: #fff;
   text-align: left;
 }
 
@@ -498,10 +571,10 @@ canvas#game {
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-  padding: 10px 12px;
-  border-bottom: 1px solid var(--border);
-  font-weight: 600;
-  font-size: 14px;
+  padding: 9px 14px 7px;
+  border-bottom: 2px dashed rgba(43, 38, 34, 0.28);
+  font-weight: 700;
+  font-size: 17px;
   animation: lobby-row-in 0.28s ease both;
 }
 
@@ -510,16 +583,15 @@ canvas#game {
 }
 
 .lobby-list li.you {
-  background: rgba(43, 108, 176, 0.08);
-  color: var(--accent);
+  background: var(--ochre-tint);
 }
 
 .lobby-list .you-tag {
-  font-size: 11px;
-  font-weight: 700;
-  letter-spacing: 0.04em;
+  font-size: 12px;
+  font-weight: 800;
+  letter-spacing: 0.06em;
   text-transform: uppercase;
-  color: var(--mute);
+  color: var(--ink-soft);
 }
 
 .lobby-actions {
@@ -545,4 +617,41 @@ canvas#game {
   .lobby-list li {
     animation: none;
   }
+
+  .btn,
+  .touch-btn,
+  .toast {
+    transition: none;
+  }
+}
+
+/* Hand-drawn underline on menu button hover: the same scribble as headings, no animation. */
+.screen .btn:not(:disabled):hover::after {
+  content: '';
+  position: absolute;
+  left: 16%;
+  right: 16%;
+  bottom: 2px;
+  height: 9px;
+  background: var(--underline) center / 100% 100% no-repeat;
+  pointer-events: none;
+}
+
+/* Custom panel shapes: ui/ink.ts draws the border, paper fill, grain and hard shadow
+   into ::after, so these elements keep their layout and only lose the template frame. */
+[data-ink] {
+  isolation: isolate;
+  border: 0;
+  border-radius: 0;
+  background: none;
+  box-shadow: none;
+}
+
+[data-ink]::after {
+  content: '';
+  position: absolute;
+  inset: var(--ink-inset, -8px -10px -10px -8px);
+  z-index: -1;
+  background: var(--ink-art, none) center / 100% 100% no-repeat;
+  pointer-events: none;
 }
