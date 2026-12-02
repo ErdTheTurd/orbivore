@@ -1,19 +1,24 @@
 import { HOTSPOT, PHYSICS, WORLD, type GameMode, type TeamId } from '../config';
 import { clamp } from '../math';
-import type {
-  BeaconState,
-  BotPersonality,
-  CellState,
-  EjectileState,
-  FoodState,
-  HotspotState,
-  OwnerState,
-  VirusState,
+import { DASH_SPEED_MUL } from '../shop/catalog';
+import { clonePowers, TIMED_POWERS } from '../shop/runtime';
+import {
+  defaultOwnerPowers,
+  type BeaconState,
+  type BotPersonality,
+  type CellState,
+  type EjectileState,
+  type FoodState,
+  type HotspotState,
+  type OwnerPowers,
+  type OwnerState,
+  type VirusState,
 } from '../sim/types';
 import { massToRadius, speedForMass, World } from '../sim/world';
 import { NET } from './config';
 import {
   personalityFromCode,
+  powersFromTuple,
   type BeaconTuple,
   type CellTuple,
   type EjectTuple,
@@ -81,13 +86,14 @@ function stepPose(
   dt: number,
   arenaW: number,
   arenaH: number,
+  speedMul = 1,
 ): void {
   const mag = Math.hypot(dirX, dirY);
   const speedScale = mag < 0.04 ? 0 : Math.min(1, mag);
   const nx = mag > 1e-4 ? dirX / mag : 0;
   const ny = mag > 1e-4 ? dirY / mag : 0;
   const k = Math.min(1, PHYSICS.friction * dt);
-  const spd = speedForMass(mass) * speedScale;
+  const spd = speedForMass(mass) * speedScale * speedMul;
   p.vx += (nx * spd - p.vx) * k;
   p.vy += (ny * spd - p.vy) * k;
   p.x += p.vx * dt;
@@ -112,6 +118,9 @@ export class RemoteMirror {
   private hotspots: HotspotState[] = [];
   private beacons: BeaconState[] = [];
   private roster = new Map<number, RosterEntry>();
+  /** Host power state from the last `pw`; timers decay locally from `powersAt`. */
+  private powers = new Map<number, OwnerPowers>();
+  private powersAt = 0;
   private pred = new Map<number, Pose>();
   private events: EventTuple[] = [];
   private vanished: VanishedCell[] = [];
@@ -198,6 +207,11 @@ export class RemoteMirror {
     if (msg.full || msg.fa.length || msg.fr.length) this.foodDirty = true;
     if (msg.hs) this.hotspots = msg.hs.map(toHotspot);
     if (msg.fb) this.beacons = msg.fb.map(toBeacon);
+    if (msg.pw) {
+      this.powers = new Map();
+      for (const t of msg.pw) this.powers.set(t[0], powersFromTuple(t));
+      this.powersAt = now;
+    }
 
     this.roster = new Map<number, RosterEntry>();
     let teamsMode = false;
@@ -309,6 +323,8 @@ export class RemoteMirror {
     const { a, b, f } = this.pickFrames(now - NET.interpDelayMs);
     const mine = this.localOwnerId();
     const cells: CellState[] = [];
+    const owners = this.ownersForDisplay(now);
+    const myDash = (owners.find((o) => o.id === mine)?.powers?.dash ?? 0) > 0 ? DASH_SPEED_MUL : 1;
 
     for (const latestCell of latest.cells.values()) {
       const ownerId = latestCell[1];
@@ -326,7 +342,7 @@ export class RemoteMirror {
           p = { x: latestCell[2], y: latestCell[3], vx: latestCell[4], vy: latestCell[5] };
           this.pred.set(latestCell[0], p);
         }
-        stepPose(p, latestCell[6], dirX, dirY, dt, this.arenaW, this.arenaH);
+        stepPose(p, latestCell[6], dirX, dirY, dt, this.arenaW, this.arenaH, myDash);
         x = p.x;
         y = p.y;
         vx = p.vx;
@@ -398,7 +414,7 @@ export class RemoteMirror {
     d.viruses = this.viruses;
     d.hotspots = this.hotspots;
     d.beacons = this.beacons;
-    d.owners = this.ownersForDisplay();
+    d.owners = owners;
     d.setLocalOwner(mine ?? -1);
     d.tick = latest.tick;
     return d;
@@ -419,7 +435,19 @@ export class RemoteMirror {
     return { a: last, b: last, f: 0 };
   }
 
-  private ownersForDisplay(): OwnerState[] {
+  /** Host power state for an owner with timers decayed to `now` (defaults when never synced). */
+  powersFor(ownerId: number, now: number): OwnerPowers {
+    const src = this.powers.get(ownerId);
+    if (!src) return defaultOwnerPowers();
+    const p = clonePowers(src);
+    const elapsed = Math.max(0, (now - this.powersAt) / 1000);
+    p.cooldown[0] = Math.max(0, p.cooldown[0] - elapsed);
+    p.cooldown[1] = Math.max(0, p.cooldown[1] - elapsed);
+    for (const id of TIMED_POWERS) p[id] = Math.max(0, p[id] - elapsed);
+    return p;
+  }
+
+  private ownersForDisplay(now = performance.now()): OwnerState[] {
     return [...this.roster.values()].map((r) => ({
       id: r.ownerId,
       name: r.name,
@@ -432,6 +460,7 @@ export class RemoteMirror {
       timeAlive: r.timeAlive,
       sid: r.sid || undefined,
       team: r.team,
+      powers: this.powersFor(r.ownerId, now),
     }));
   }
 
@@ -443,7 +472,7 @@ export class RemoteMirror {
     w.height = this.arenaH;
     const last = this.frames[this.frames.length - 1];
     w.tick = this.tick;
-    w.owners = this.ownersForDisplay();
+    w.owners = this.ownersForDisplay(performance.now());
     let maxId = 0;
     if (last) {
       for (const cb of last.cells.values()) {

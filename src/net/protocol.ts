@@ -1,14 +1,17 @@
 import type { World } from '../sim/world';
-import type {
-  BeaconState,
-  BotPersonality,
-  CellState,
-  EjectileState,
-  FoodState,
-  HotspotState,
-  SimEvent,
-  VirusState,
+import {
+  defaultOwnerPowers,
+  type BeaconState,
+  type BotPersonality,
+  type CellState,
+  type EjectileState,
+  type FoodState,
+  type HotspotState,
+  type OwnerPowers,
+  type SimEvent,
+  type VirusState,
 } from '../sim/types';
+import { powerCode, powerFromCode } from '../shop/runtime';
 
 /*
  * Compact wire format. Arrays instead of objects keep per-snapshot payloads small;
@@ -45,9 +48,29 @@ export type RosterTuple = [
   /** -1 = FFA / unassigned; 0 = Red; 1 = Blue. */
   team: number,
 ];
+/**
+ * Owner power state. Loadout slots are power codes (0 = empty); cooldowns and timers
+ * are tenths of a second clamped to 0–255. Flags bit 0 = Rewind ready.
+ */
+export type PowersTuple = [
+  ownerId: number,
+  loadA: number,
+  loadB: number,
+  ch0: number,
+  ch1: number,
+  cd0Tenths: number,
+  cd1Tenths: number,
+  flags: number,
+  dashT: number,
+  magnetT: number,
+  shieldT: number,
+  ghostT: number,
+  gulpT: number,
+];
 /** Eat carries extra fields so every client can play the same swallow FX. */
 export type EventTuple =
   | [kind: number, x: number, y: number, ownerId: number]
+  | [kind: number, x: number, y: number, ownerId: number, powerCode: number]
   | [
       kind: number,
       x: number,
@@ -60,7 +83,7 @@ export type EventTuple =
       eaterY: number,
     ];
 
-export const EVENT_KIND = { eat: 0, virusPop: 1, death: 2 } as const;
+export const EVENT_KIND = { eat: 0, virusPop: 1, death: 2, power: 3 } as const;
 
 export interface SnapshotMsg {
   /** Host simulation tick. */
@@ -83,6 +106,8 @@ export interface SnapshotMsg {
   hs?: HotspotTuple[];
   /** Low-rate owner centroids for off-screen arrows (~2–4 Hz). */
   fb?: BeaconTuple[];
+  /** Owners with a loadout or live power timers; sent on change and at beacon cadence. */
+  pw?: PowersTuple[];
 }
 
 export interface InputMsg {
@@ -91,11 +116,15 @@ export interface InputMsg {
   dy: number;
 }
 
-export type ActionKind = 'split' | 'eject' | 'respawn' | 'start';
+export type ActionKind = 'split' | 'eject' | 'respawn' | 'start' | 'pwr0' | 'pwr1' | 'loadout';
 
 export interface ActionMsg {
   s: string;
   a: ActionKind;
+  /** `loadout` only: claimed power ids per slot. */
+  l?: (string | null)[];
+  /** `loadout` only: charges brought per slot (host caps). */
+  n?: number[];
 }
 
 export type MatchPhase = 'lobby' | 'playing';
@@ -229,6 +258,73 @@ export function eventTuples(events: SimEvent[]): EventTuple[] {
       ]);
     } else if (e.type === 'virusPop') out.push([EVENT_KIND.virusPop, q1(e.x), q1(e.y), e.ownerId]);
     else if (e.type === 'death') out.push([EVENT_KIND.death, q1(e.x), q1(e.y), e.ownerId]);
+    else if (e.type === 'power') out.push([EVENT_KIND.power, q1(e.x), q1(e.y), e.ownerId, powerCode(e.power)]);
   }
   return out;
+}
+
+const tenths = (sec: number): number => Math.max(0, Math.min(255, Math.ceil(sec * 10)));
+
+function hasPowerState(p: OwnerPowers): boolean {
+  return (
+    p.loadout[0] != null ||
+    p.loadout[1] != null ||
+    p.dash > 0 ||
+    p.magnet > 0 ||
+    p.shield > 0 ||
+    p.ghost > 0 ||
+    p.gulp > 0
+  );
+}
+
+export function powersTuple(ownerId: number, p: OwnerPowers): PowersTuple {
+  return [
+    ownerId,
+    powerCode(p.loadout[0]),
+    powerCode(p.loadout[1]),
+    p.charges[0] | 0,
+    p.charges[1] | 0,
+    tenths(p.cooldown[0]),
+    tenths(p.cooldown[1]),
+    p.rewindReady ? 1 : 0,
+    tenths(p.dash),
+    tenths(p.magnet),
+    tenths(p.shield),
+    tenths(p.ghost),
+    tenths(p.gulp),
+  ];
+}
+
+/** Every owner whose power state is worth syncing (others decode as defaults). */
+export function powersTuples(world: World): PowersTuple[] {
+  const out: PowersTuple[] = [];
+  for (const o of world.owners) {
+    if (o.powers && hasPowerState(o.powers)) out.push(powersTuple(o.id, o.powers));
+  }
+  return out;
+}
+
+/** Change key ignoring timer countdowns: loadout, charges, rewind, and which timers are live. */
+export function powersChangeKey(tuples: readonly PowersTuple[]): string {
+  let key = '';
+  for (const t of tuples) {
+    let live = 0;
+    for (let i = 8; i < 13; i++) if (t[i]! > 0) live |= 1 << (i - 8);
+    key += `${t[0]}:${t[1]}.${t[2]}.${t[3]}.${t[4]}.${t[7]}.${live}.${t[5] > 0 ? 1 : 0}${t[6] > 0 ? 1 : 0};`;
+  }
+  return key;
+}
+
+export function powersFromTuple(t: PowersTuple): OwnerPowers {
+  const p = defaultOwnerPowers();
+  p.loadout = [powerFromCode(t[1]), powerFromCode(t[2])];
+  p.charges = [Math.max(0, t[3] | 0), Math.max(0, t[4] | 0)];
+  p.cooldown = [(t[5] ?? 0) / 10, (t[6] ?? 0) / 10];
+  p.rewindReady = ((t[7] ?? 0) & 1) === 1;
+  p.dash = (t[8] ?? 0) / 10;
+  p.magnet = (t[9] ?? 0) / 10;
+  p.shield = (t[10] ?? 0) / 10;
+  p.ghost = (t[11] ?? 0) / 10;
+  p.gulp = (t[12] ?? 0) / 10;
+  return p;
 }

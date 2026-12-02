@@ -117,6 +117,8 @@ export class World {
   mode: GameMode = 'ffa';
   /** Pellet ids the magnet moved since the host last broadcast (cleared by the session). */
   movedFood = new Set<number>();
+  /** Only hosts need movedFood; solo worlds skip the bookkeeping. */
+  trackMovedFood = false;
 
   private playerOwnerId = 0;
 
@@ -811,7 +813,7 @@ export class World {
         const step = Math.min(d, MAGNET_PULL * TICK_DT * (0.45 + 0.55 * (1 - d / reach)));
         f.x += (dx / d) * step;
         f.y += (dy / d) * step;
-        this.movedFood.add(f.id);
+        if (this.trackMovedFood) this.movedFood.add(f.id);
       }
     }
   }
