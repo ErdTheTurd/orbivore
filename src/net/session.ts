@@ -3,6 +3,7 @@ import type { InputIntent, World } from '../sim/world';
 import type { SimEvent } from '../sim/types';
 import {
   JOIN_TIMEOUT_MS,
+  LOBBY_MS,
   NET,
   ROOM_CAPACITY,
   ROOM_CHANNEL_PREFIX,
@@ -23,6 +24,8 @@ import {
   type EventTuple,
   type FoodTuple,
   type InputMsg,
+  type LobbyMsg,
+  type MatchPhase,
   type PresenceMeta,
   type SnapshotMsg,
 } from './protocol';
@@ -36,6 +39,8 @@ export interface PresenceUpdate {
 
 export interface SessionCallbacks {
   onPresence(update: PresenceUpdate): void;
+  onLobby(msg: LobbyMsg): void;
+  onStartRequest(fromSid: string): void;
 }
 
 const ACTION_QUEUE_CAP = 8;
@@ -99,6 +104,9 @@ export class OnlineSession {
   private lastFullAt = 0;
   private lastSent = { dx: 0, dy: 0, at: 0 };
 
+  matchPhase: MatchPhase | 'unknown' = 'unknown';
+  startsAt = 0;
+
   constructor(callbacks: SessionCallbacks) {
     this.callbacks = callbacks;
     this.mirror = new RemoteMirror(this.sid);
@@ -114,6 +122,11 @@ export class OnlineSession {
 
   presence(): ReadonlyMap<string, PresenceMeta> {
     return this.present;
+  }
+
+  lobbyRemainingMs(now = Date.now()): number {
+    if (this.matchPhase !== 'lobby' || !this.startsAt) return 0;
+    return Math.max(0, this.startsAt - now);
   }
 
   /** Probes rooms in order and joins the first one with space. Rejects when Realtime is unreachable. */
@@ -156,6 +169,8 @@ export class OnlineSession {
     this.tracked = false;
     this.present = new Map();
     this.hostSidValue = '';
+    this.matchPhase = 'unknown';
+    this.startsAt = 0;
     if (ch) {
       await ch.untrack();
       await supabase().removeChannel(ch);
@@ -166,6 +181,7 @@ export class OnlineSession {
     ch.on('broadcast', { event: 'snap' }, ({ payload }) => this.onSnapshot(payload as SnapshotMsg));
     ch.on('broadcast', { event: 'in' }, ({ payload }) => this.onInput(payload as InputMsg));
     ch.on('broadcast', { event: 'act' }, ({ payload }) => this.onAction(payload as ActionMsg));
+    ch.on('broadcast', { event: 'lobby' }, ({ payload }) => this.onLobby(payload as LobbyMsg));
     let resolveSync: () => void = () => {};
     const firstSync = new Promise<void>((res) => {
       resolveSync = res;
@@ -191,14 +207,78 @@ export class OnlineSession {
     const prevHost = this.hostSidValue;
     this.present = next;
     this.hostSidValue = electHost(next);
+
+    if (left.length) {
+      this.mirror.removeBySids(left);
+      for (const sid of left) {
+        this.remoteDir.delete(sid);
+        this.actionQueue.delete(sid);
+      }
+      this.respawnQueue = this.respawnQueue.filter((s) => !left.includes(s));
+    }
+
     if (joined.length || left.length || prevHost !== this.hostSidValue) {
       this.callbacks.onPresence({ hostSid: this.hostSidValue, joined, left, present: next });
     }
   }
 
+  private onLobby(msg: LobbyMsg): void {
+    if (!msg || typeof msg.startsAt !== 'number') return;
+    if (this.isHost) return;
+    if (this.hostSidValue && msg.h !== this.hostSidValue) return;
+    this.applyLobby(msg);
+  }
+
+  private applyLobby(msg: LobbyMsg): void {
+    const changed = this.matchPhase !== msg.phase || this.startsAt !== msg.startsAt;
+    this.matchPhase = msg.phase;
+    this.startsAt = msg.startsAt;
+    if (changed) this.callbacks.onLobby(msg);
+  }
+
+  /** Host (or migrating host): adopt or start a lobby countdown. */
+  beginLobby(startsAt = Date.now() + LOBBY_MS): void {
+    this.matchPhase = 'lobby';
+    this.startsAt = startsAt;
+    this.broadcastLobby();
+    this.callbacks.onLobby({ h: this.sid, phase: 'lobby', startsAt });
+  }
+
+  /** Host: mark the match live and tell every client to leave the lobby. */
+  markPlaying(): void {
+    this.matchPhase = 'playing';
+    this.broadcastLobby();
+    this.callbacks.onLobby({ h: this.sid, phase: 'playing', startsAt: this.startsAt });
+  }
+
+  /** Host: keep the existing countdown when taking over a lobby mid-wait. */
+  adoptLobby(startsAt: number): void {
+    this.matchPhase = 'lobby';
+    this.startsAt = startsAt > 0 ? startsAt : Date.now() + LOBBY_MS;
+    this.broadcastLobby();
+  }
+
+  /** Test hook: shrink the remaining lobby wait without changing the shared protocol. */
+  shortenLobby(ms: number): void {
+    if (!this.isHost || this.matchPhase !== 'lobby') return;
+    this.startsAt = Date.now() + Math.max(0, ms);
+    this.broadcastLobby();
+  }
+
+  broadcastLobby(): void {
+    if (!this.channel || !this.isHost || this.matchPhase === 'unknown') return;
+    const payload: LobbyMsg = { h: this.sid, phase: this.matchPhase, startsAt: this.startsAt };
+    void this.channel.send({ type: 'broadcast', event: 'lobby', payload });
+  }
+
   private onSnapshot(msg: SnapshotMsg): void {
     if (!msg || this.isHost) return;
     if (this.hostSidValue && msg.h !== this.hostSidValue) return;
+    // A live snapshot means the match is running — late joiners skip the lobby.
+    if (this.matchPhase !== 'playing') {
+      this.matchPhase = 'playing';
+      this.callbacks.onLobby({ h: msg.h, phase: 'playing', startsAt: this.startsAt || Date.now() });
+    }
     this.mirror.applySnapshot(msg, performance.now());
   }
 
@@ -208,7 +288,12 @@ export class OnlineSession {
   }
 
   private onAction(msg: ActionMsg): void {
-    if (!this.isHost || !msg || typeof msg.s !== 'string') return;
+    if (!msg || typeof msg.s !== 'string') return;
+    if (msg.a === 'start') {
+      if (this.isHost) this.callbacks.onStartRequest(msg.s);
+      return;
+    }
+    if (!this.isHost) return;
     if (msg.a === 'respawn') {
       this.respawnQueue.push(msg.s);
       return;
@@ -237,8 +322,16 @@ export class OnlineSession {
 
   sendAction(a: ActionKind): void {
     if (!this.channel) return;
+    if (a === 'start' && this.isHost) {
+      this.callbacks.onStartRequest(this.sid);
+      return;
+    }
     const payload: ActionMsg = { s: this.sid, a };
     void this.channel.send({ type: 'broadcast', event: 'act', payload });
+  }
+
+  requestStart(): void {
+    this.sendAction('start');
   }
 
   /** Host: latest remote intents keyed by owner id, with one-shot split/eject consumed for this tick. */

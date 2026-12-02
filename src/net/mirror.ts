@@ -104,6 +104,29 @@ export class RemoteMirror {
     return out;
   }
 
+  /** Drops departed humans from the roster and every buffered frame so they vanish immediately. */
+  removeBySids(sids: ReadonlyArray<string>): void {
+    if (!sids.length) return;
+    const gone = new Set(sids);
+    const dropOwners = new Set<number>();
+    for (const [id, r] of this.roster) {
+      if (gone.has(r.sid)) {
+        dropOwners.add(id);
+        this.roster.delete(id);
+      }
+    }
+    if (!dropOwners.size) return;
+    for (const frame of this.frames) {
+      for (const [cellId, cell] of [...frame.cells]) {
+        if (dropOwners.has(cell[1])) frame.cells.delete(cellId);
+      }
+    }
+    const live = this.frames[this.frames.length - 1]?.cells;
+    for (const id of [...this.pred.keys()]) {
+      if (!live?.has(id)) this.pred.delete(id);
+    }
+  }
+
   applySnapshot(msg: SnapshotMsg, now: number): void {
     if (msg.full) {
       this.food.clear();
@@ -164,32 +187,36 @@ export class RemoteMirror {
   }
 
   /**
-   * Display world for this render frame. Remote entities are interpolated
-   * between the two snapshots that bracket `now - interpDelayMs`; the local
-   * player's cells follow the predicted pose instead.
+   * Display world for this render frame. Which cells exist comes from the
+   * newest snapshot (so a living orb never blinks out while the interp window
+   * still sits on an older frame). Positions lerp between the two snapshots
+   * that bracket `now - interpDelayMs`; the local player's cells follow the
+   * predicted pose instead.
    */
   buildDisplay(now: number, dt: number, dirX: number, dirY: number): World | null {
     if (!this.frames.length) return null;
+    const latest = this.frames[this.frames.length - 1]!;
     const { a, b, f } = this.pickFrames(now - NET.interpDelayMs);
     const mine = this.localOwnerId();
     const cells: CellState[] = [];
 
-    for (const cb of b.cells.values()) {
-      const ownerId = cb[1];
+    for (const latestCell of latest.cells.values()) {
+      const ownerId = latestCell[1];
       const entry = this.roster.get(ownerId);
-      const ca = a.cells.get(cb[0]);
+      const cb = b.cells.get(latestCell[0]) ?? latestCell;
+      const ca = a.cells.get(latestCell[0]);
       const isMine = ownerId === mine;
       let x: number;
       let y: number;
       let vx: number;
       let vy: number;
       if (isMine) {
-        let p = this.pred.get(cb[0]);
+        let p = this.pred.get(latestCell[0]);
         if (!p) {
-          p = { x: cb[2], y: cb[3], vx: cb[4], vy: cb[5] };
-          this.pred.set(cb[0], p);
+          p = { x: latestCell[2], y: latestCell[3], vx: latestCell[4], vy: latestCell[5] };
+          this.pred.set(latestCell[0], p);
         }
-        stepPose(p, cb[6], dirX, dirY, dt);
+        stepPose(p, latestCell[6], dirX, dirY, dt);
         x = p.x;
         y = p.y;
         vx = p.vx;
@@ -202,7 +229,7 @@ export class RemoteMirror {
       }
       const dm = ca ? lerp(ca[7], cb[7], f) : cb[7];
       cells.push({
-        id: cb[0],
+        id: latestCell[0],
         ownerId,
         x,
         y,
@@ -210,7 +237,7 @@ export class RemoteMirror {
         prevY: y,
         vx,
         vy,
-        mass: cb[6],
+        mass: latestCell[6],
         displayMass: dm,
         prevDisplayMass: dm,
         color: entry?.color ?? 0,
@@ -225,20 +252,22 @@ export class RemoteMirror {
 
     const ejectiles: EjectileState[] = [];
     const prevEject = new Map(a.eject.map((e) => [e[0], e] as const));
-    for (const e of b.eject) {
+    const ejectSrc = latest.eject.length ? latest.eject : b.eject;
+    for (const e of ejectSrc) {
+      const eb = b.eject.find((x) => x[0] === e[0]) ?? e;
       const ea = prevEject.get(e[0]);
-      const x = ea ? lerp(ea[1], e[1], f) : e[1];
-      const y = ea ? lerp(ea[2], e[2], f) : e[2];
+      const x = ea ? lerp(ea[1], eb[1], f) : eb[1];
+      const y = ea ? lerp(ea[2], eb[2], f) : eb[2];
       ejectiles.push({
         id: e[0],
         x,
         y,
         prevX: x,
         prevY: y,
-        vx: e[3],
-        vy: e[4],
-        mass: e[5],
-        color: e[6],
+        vx: eb[3],
+        vy: eb[4],
+        mass: eb[5],
+        color: eb[6],
         age: 0,
         alive: true,
       });
@@ -256,7 +285,7 @@ export class RemoteMirror {
     d.viruses = this.viruses;
     d.owners = this.ownersForDisplay();
     d.setLocalOwner(mine ?? -1);
-    d.tick = b.tick;
+    d.tick = latest.tick;
     return d;
   }
 

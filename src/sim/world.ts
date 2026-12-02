@@ -66,14 +66,19 @@ export class World {
     return w;
   }
 
+  /** Food + viruses only. Multiplayer hosts add humans and let maintainBots fill the field. */
+  static createArena(seed?: number): World {
+    const w = new World(seed);
+    w.bootstrapArena();
+    return w;
+  }
+
   private allocId(): number {
     return this.nextId++;
   }
 
   private bootstrap(playerName: string): void {
-    for (let i = 0; i < FOOD.count; i++) {
-      this.spawnFood(true);
-    }
+    this.bootstrapArena();
 
     const player = this.createOwner(sanitizePlayerName(playerName), true, null);
     this.playerOwnerId = player.id;
@@ -101,7 +106,12 @@ export class World {
     for (let i = 3; i < PHYSICS.botCount; i++) {
       this.spawnBot();
     }
+  }
 
+  private bootstrapArena(): void {
+    for (let i = 0; i < FOOD.count; i++) {
+      this.spawnFood(true);
+    }
     this.spawnViruses();
   }
 

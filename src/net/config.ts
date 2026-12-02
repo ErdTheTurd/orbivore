@@ -8,6 +8,10 @@ export const ROOM_CHANNEL_PREFIX = 'orbivore:room:';
 export const ROOM_CAPACITY = 12;
 export const ROOM_POOL_SIZE = 40;
 export const JOIN_TIMEOUT_MS = 6000;
+/** Wall-clock lobby length. Host owns the absolute start timestamp so every client shares one clock. */
+export const LOBBY_MS = 60_000;
+/** How often the host rebroadcasts lobby state so late joiners and skewed clients stay aligned. */
+export const LOBBY_REBROADCAST_MS = 1000;
 
 export const NET = {
   /** Host sends a snapshot every N simulation ticks (60 / 4 = 15 Hz). */

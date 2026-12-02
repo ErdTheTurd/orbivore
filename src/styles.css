@@ -441,8 +441,108 @@ canvas#game {
   }
 }
 
+.lobby-card {
+  width: min(400px, 100%);
+}
+
+.lobby-kicker {
+  margin: 0 0 4px;
+  font-size: 12px;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--mute);
+}
+
+.lobby-title {
+  margin: 0 0 6px;
+  font-family: var(--font);
+  font-weight: 800;
+  font-size: clamp(26px, 6vw, 34px);
+  letter-spacing: -0.02em;
+  color: var(--ink);
+}
+
+.lobby-timer {
+  margin: 8px auto 4px;
+  font-family: var(--font);
+  font-weight: 800;
+  font-size: clamp(40px, 10vw, 56px);
+  line-height: 1;
+  letter-spacing: -0.03em;
+  color: var(--accent);
+  font-variant-numeric: tabular-nums;
+}
+
+.lobby-count {
+  margin: 0 0 14px;
+  color: var(--mute);
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.lobby-list {
+  list-style: none;
+  margin: 0 0 18px;
+  padding: 0;
+  max-height: 220px;
+  overflow: auto;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: #fafaf8;
+  text-align: left;
+}
+
+.lobby-list li {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 10px 12px;
+  border-bottom: 1px solid var(--border);
+  font-weight: 600;
+  font-size: 14px;
+  animation: lobby-row-in 0.28s ease both;
+}
+
+.lobby-list li:last-child {
+  border-bottom: 0;
+}
+
+.lobby-list li.you {
+  background: rgba(43, 108, 176, 0.08);
+  color: var(--accent);
+}
+
+.lobby-list .you-tag {
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--mute);
+}
+
+.lobby-actions {
+  margin-top: 2px;
+}
+
+@keyframes lobby-row-in {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
 @media (prefers-reduced-motion: reduce) {
   .screen {
-    transition: opacity 0.15s linear, visibility 0.15s;
+    transition: none;
+  }
+
+  .lobby-list li {
+    animation: none;
   }
 }
