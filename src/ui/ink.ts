@@ -7,8 +7,8 @@
 
 const INK = '#2b2622';
 const CARD = '#fbf7ec';
+const SHEET = '#efe7d3';
 const OCHRE = '#efb24a';
-const SHADOW = 4;
 const STROKE = 2.5;
 
 export type InkKind = 'menu' | 'leader' | 'chip' | 'lobby';
@@ -146,6 +146,30 @@ function tapes(kind: InkKind, w: number): string {
   return tape(34, -1, -10, 58) + tape(w - 36, -2, 8, 54);
 }
 
+/**
+ * Shadow treatment differs per panel so the HUD does not share one
+ * "wobbly border + hard offset" motif everywhere.
+ * - menu: hard ink block shadow (pinned card)
+ * - leader: double outline, no fill shadow (torn scrap)
+ * - chip: soft sheet underlay, small offset
+ * - lobby: no offset shadow — the tape holds it up
+ */
+function shadowLayer(kind: InkKind, d: string): string {
+  switch (kind) {
+    case 'menu':
+      return `<path d="${d}" transform="translate(5 6)" fill="${INK}"/>`;
+    case 'leader':
+      return (
+        `<path d="${d}" transform="translate(3 3)" fill="none" stroke="${INK}" stroke-width="1.6" stroke-linejoin="round" opacity="0.55"/>` +
+        `<path d="${d}" transform="translate(1.5 1.5)" fill="none" stroke="${INK}" stroke-width="1.2" stroke-linejoin="round" opacity="0.35"/>`
+      );
+    case 'chip':
+      return `<path d="${d}" transform="translate(3 3)" fill="${SHEET}"/>`;
+    case 'lobby':
+      return '';
+  }
+}
+
 /** Builds the complete SVG for one panel at a given CSS size. */
 export function panelSvg(kind: InkKind, w: number, h: number, seed: number): string {
   const m = MARGIN[kind];
@@ -153,6 +177,7 @@ export function panelSvg(kind: InkKind, w: number, h: number, seed: number): str
   const H = Math.round(h + m.t + m.b);
   const pts = bodyFor(kind, w, h, rng(seed));
   const d = toPath(pts);
+  const grainOpacity = kind === 'leader' ? 0.28 : kind === 'chip' ? 0.16 : 0.22;
   return (
     `<svg xmlns="http://www.w3.org/2000/svg" width="${W}" height="${H}" viewBox="0 0 ${W} ${H}">` +
     `<defs><filter id="g" x="0" y="0" width="100%" height="100%">` +
@@ -160,9 +185,9 @@ export function panelSvg(kind: InkKind, w: number, h: number, seed: number): str
     `<feColorMatrix type="matrix" values="0 0 0 0 0.17  0 0 0 0 0.15  0 0 0 0 0.13  0 0 0 -2.4 1.1"/>` +
     `<feComposite in2="SourceGraphic" operator="in"/></filter></defs>` +
     `<g transform="translate(${m.l} ${m.t})">` +
-    `<path d="${d}" transform="translate(${SHADOW} ${SHADOW})" fill="${INK}"/>` +
+    shadowLayer(kind, d) +
     `<path d="${d}" fill="${CARD}"/>` +
-    `<path d="${d}" fill="#000" filter="url(#g)" opacity="0.22"/>` +
+    `<path d="${d}" fill="#000" filter="url(#g)" opacity="${grainOpacity}"/>` +
     tapes(kind, w) +
     `<path d="${d}" fill="none" stroke="${INK}" stroke-width="${STROKE}" stroke-linejoin="round"/>` +
     `</g></svg>`

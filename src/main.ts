@@ -7,7 +7,7 @@ import './styles.css';
 import { Game, type LobbyInfo } from './game';
 import { sanitizePlayerName, splitBotLabel } from './sim/names';
 import { mountInkPanels } from './ui/ink';
-import { wordmarkSvg } from './ui/wordmark';
+import { mountFavicon, wordmarkSvg } from './ui/wordmark';
 
 const NICK_KEY = 'orbivore_nick';
 
@@ -123,6 +123,7 @@ function mount(): void {
     </section>
   `;
 
+  mountFavicon();
   mountInkPanels(app);
   const canvas = app.querySelector<HTMLCanvasElement>('#game')!;
   const menuScreen = app.querySelector<HTMLElement>('#menuScreen')!;
