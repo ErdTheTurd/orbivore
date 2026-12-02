@@ -46,8 +46,10 @@ function mount(): void {
     <canvas id="game" aria-label="Orbivore arena"></canvas>
     <div class="hud" id="hud" hidden>
       <div class="mass-chip" id="massChip" data-ink="chip" data-ink-seed="37">Mass 0</div>
-      <div class="room-chip" id="roomChip" hidden></div>
-      <button class="mute-btn" id="muteBtn" type="button" aria-label="Toggle mute">Sound Off</button>
+      <div class="hud-tl">
+        <button class="mute-btn" id="muteBtn" type="button" aria-label="Toggle mute">Sound Off</button>
+        <div class="room-chip" id="roomChip" hidden></div>
+      </div>
       <div class="leaderboard" id="leaderboard" data-ink="leader" data-ink-seed="23">
         <h2>Leaders</h2>
         <ol id="leaderList"></ol>
