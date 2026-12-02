@@ -71,7 +71,15 @@ function lerp(a: number, b: number, t: number): number {
   return a + (b - a) * t;
 }
 
-function stepPose(p: Pose, mass: number, dirX: number, dirY: number, dt: number): void {
+function stepPose(
+  p: Pose,
+  mass: number,
+  dirX: number,
+  dirY: number,
+  dt: number,
+  arenaW: number,
+  arenaH: number,
+): void {
   const mag = Math.hypot(dirX, dirY);
   const speedScale = mag < 0.04 ? 0 : Math.min(1, mag);
   const nx = mag > 1e-4 ? dirX / mag : 0;
@@ -83,8 +91,8 @@ function stepPose(p: Pose, mass: number, dirX: number, dirY: number, dt: number)
   p.x += p.vx * dt;
   p.y += p.vy * dt;
   const r = massToRadius(mass);
-  p.x = clamp(p.x, r + WORLD.borderPadding, WORLD.width - r - WORLD.borderPadding);
-  p.y = clamp(p.y, r + WORLD.borderPadding, WORLD.height - r - WORLD.borderPadding);
+  p.x = clamp(p.x, r + WORLD.borderPadding, arenaW - r - WORLD.borderPadding);
+  p.y = clamp(p.y, r + WORLD.borderPadding, arenaH - r - WORLD.borderPadding);
 }
 
 /**
@@ -105,6 +113,9 @@ export class RemoteMirror {
   private events: EventTuple[] = [];
   private vanished: VanishedCell[] = [];
   private readonly display = new World(1);
+  /** Host-authored arena size (falls back to local WORLD until the first snapshot). */
+  arenaW = WORLD.width;
+  arenaH = WORLD.height;
   /** Inferred from roster team fields so host takeover keeps teams rules. */
   mode: GameMode = 'ffa';
   /** Prey ids already animated from an explicit eat event this window. */
@@ -112,6 +123,15 @@ export class RemoteMirror {
 
   constructor(mySid: string) {
     this.mySid = mySid;
+  }
+
+  /** Keep the display world and prediction clamps on the host's arena size. */
+  setArenaSize(width: number, height: number): void {
+    if (!(width > 0) || !(height > 0)) return;
+    this.arenaW = width;
+    this.arenaH = height;
+    this.display.width = width;
+    this.display.height = height;
   }
 
   hasSnapshot(): boolean {
@@ -164,6 +184,7 @@ export class RemoteMirror {
   }
 
   applySnapshot(msg: SnapshotMsg, now: number): void {
+    if (msg.ww > 0 && msg.wh > 0) this.setArenaSize(msg.ww, msg.wh);
     if (msg.full) {
       this.food.clear();
       for (const f of msg.full.f) this.food.set(f[0], toFood(f));
@@ -301,7 +322,7 @@ export class RemoteMirror {
           p = { x: latestCell[2], y: latestCell[3], vx: latestCell[4], vy: latestCell[5] };
           this.pred.set(latestCell[0], p);
         }
-        stepPose(p, latestCell[6], dirX, dirY, dt);
+        stepPose(p, latestCell[6], dirX, dirY, dt, this.arenaW, this.arenaH);
         x = p.x;
         y = p.y;
         vx = p.vx;
@@ -365,6 +386,8 @@ export class RemoteMirror {
     }
 
     const d = this.display;
+    d.width = this.arenaW;
+    d.height = this.arenaH;
     d.cells = cells;
     d.food = this.foodList;
     d.ejectiles = ejectiles;
@@ -411,6 +434,8 @@ export class RemoteMirror {
   buildHostWorld(): World {
     const w = new World();
     w.mode = this.mode;
+    w.width = this.arenaW;
+    w.height = this.arenaH;
     const last = this.frames[this.frames.length - 1];
     w.tick = this.tick;
     w.owners = this.ownersForDisplay();
@@ -472,8 +497,8 @@ export class RemoteMirror {
         const spd = HOTSPOT.driftSpeed * (0.55 + Math.random() * 0.6);
         w.hotspots.push({
           id: maxId + 50 + i,
-          x: margin + Math.random() * (WORLD.width - margin * 2),
-          y: margin + Math.random() * (WORLD.height - margin * 2),
+          x: margin + Math.random() * (w.width - margin * 2),
+          y: margin + Math.random() * (w.height - margin * 2),
           vx: Math.cos(ang) * spd,
           vy: Math.sin(ang) * spd,
           radius: HOTSPOT.radius * (0.85 + Math.random() * 0.35),

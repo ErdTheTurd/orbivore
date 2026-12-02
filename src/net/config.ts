@@ -4,9 +4,15 @@ import { PHYSICS } from '../config';
 export const SUPABASE_URL = 'https://qhiddojozadcdafzaptx.supabase.co';
 export const SUPABASE_PUBLISHABLE_KEY = 'sb_publishable_CLr8K1b9RJwGGDkqMtnQYg__fYYarZa';
 
-export const ROOM_CHANNEL_PREFIX = 'orbivore:room:';
+/**
+ * Channel namespace for FFA rooms.
+ * Bumped to `:v2:` after the 8200 arena landed so clients never join a stale
+ * pre-resize host still sitting on the old `orbivore:room:` pool (those hosts
+ * clamped movement and pellets to 5200×5200 while new clients drew an 8200 wall).
+ */
+export const ROOM_CHANNEL_PREFIX = 'orbivore:room:v2:';
 /** Team-mode rooms are a separate pool so FFA stays unchanged. */
-export const TEAM_ROOM_CHANNEL_PREFIX = 'orbivore:room:team:';
+export const TEAM_ROOM_CHANNEL_PREFIX = 'orbivore:room:team:v2:';
 export const ROOM_CAPACITY = 12;
 export const ROOM_POOL_SIZE = 40;
 export const JOIN_TIMEOUT_MS = 6000;

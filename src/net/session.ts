@@ -2,7 +2,7 @@ import { createClient, type RealtimeChannel, type SupabaseClient } from '@supaba
 import { massToRadius, type InputIntent, type World } from '../sim/world';
 import type { FoodState, SimEvent } from '../sim/types';
 import type { GameMode, TeamId } from '../config';
-import { CAMERA, NET_AOI, PLAYER, TEAM } from '../config';
+import { CAMERA, NET_AOI, PLAYER, TEAM, WORLD } from '../config';
 import {
   JOIN_TIMEOUT_MS,
   LOBBY_MS,
@@ -244,6 +244,7 @@ export class OnlineSession {
   }
 
   private applyLobby(msg: LobbyMsg): void {
+    if (msg.ww && msg.wh) this.mirror.setArenaSize(msg.ww, msg.wh);
     const nextTeams = msg.teams ?? {};
     const teamsChanged = this.teamsPayload() !== JSON.stringify(nextTeams);
     const changed =
@@ -309,6 +310,8 @@ export class OnlineSession {
       startsAt: this.startsAt,
       mode: this.mode,
       teams: this.mode === 'teams' ? teams : {},
+      ww: WORLD.width,
+      wh: WORLD.height,
     };
   }
 
@@ -337,6 +340,8 @@ export class OnlineSession {
       startsAt: this.startsAt,
       mode: this.mode,
       teams: this.mode === 'teams' ? teams : {},
+      ww: WORLD.width,
+      wh: WORLD.height,
     };
     void this.channel.send({ type: 'broadcast', event: 'lobby', payload });
   }
@@ -483,6 +488,8 @@ export class OnlineSession {
     const msg: SnapshotMsg = {
       t: world.tick,
       h: this.sid,
+      ww: world.width,
+      wh: world.height,
       c: world.cells.map(cellTuple),
       r: rosterFor(world, sidOf),
       e: world.ejectiles.map(ejectTuple),

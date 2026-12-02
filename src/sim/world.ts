@@ -59,8 +59,9 @@ export class World {
   seed: number;
   rng: Rng;
   nextId = 1;
-  width: number = WORLD.width;
-  height: number = WORLD.height;
+  /** Mutable so host takeover / remote mirrors can adopt the host's arena size. */
+  width: number;
+  height: number;
   cells: CellState[] = [];
   food: FoodState[] = [];
   ejectiles: EjectileState[] = [];
@@ -81,6 +82,8 @@ export class World {
   constructor(seed = (Date.now() ^ (Math.random() * 1e9)) >>> 0) {
     this.seed = seed >>> 0 || 1;
     this.rng = new Rng(this.seed);
+    this.width = WORLD.width;
+    this.height = WORLD.height;
   }
 
   static createFresh(playerName: string, seed?: number, mode: GameMode = 'ffa'): World {

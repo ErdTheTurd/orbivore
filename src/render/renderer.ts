@@ -233,6 +233,8 @@ export class Renderer {
       this.height,
       this.camera.zoom,
       this.dpr,
+      world.width,
+      world.height,
     );
 
     const zoom = this.camera.zoom;

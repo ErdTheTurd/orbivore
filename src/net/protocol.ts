@@ -64,6 +64,9 @@ export interface SnapshotMsg {
   t: number;
   /** Host session id. Clients ignore snapshots from anyone else. */
   h: string;
+  /** Host arena size — clients must clamp/predict/draw against these, not a local constant. */
+  ww: number;
+  wh: number;
   c: CellTuple[];
   r: RosterTuple[];
   e: EjectTuple[];
@@ -101,6 +104,9 @@ export interface LobbyMsg {
   mode?: 'ffa' | 'teams';
   /** sid → team id (0 red / 1 blue). Host-authored; empty in FFA. */
   teams?: Record<string, number>;
+  /** Host arena size so lobby clients agree before the first snapshot. */
+  ww?: number;
+  wh?: number;
 }
 
 export interface PresenceMeta {

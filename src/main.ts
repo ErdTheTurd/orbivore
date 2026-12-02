@@ -481,6 +481,7 @@ function mount(): void {
       };
     },
     startNow: () => game.requestStartNow(),
+    forceSnapshot: () => game.forceSnapshot(),
     shortenLobby: (ms: number) => game.shortenLobby(ms),
     split: () => game.controls.queueSplit(),
     forceEjectBurst: () => {

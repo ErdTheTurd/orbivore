@@ -7,11 +7,11 @@ export const TICK_DT = 1 / TICK_HZ;
  * Arena footprint. Before: 5200² ≈ 27.0M area.
  * After: 8200² ≈ 67.2M area (~2.49×). Linear scale ≈ 1.58×.
  */
-export const WORLD = {
+export const WORLD: { width: number; height: number; borderPadding: number } = {
   width: 8200,
   height: 8200,
   borderPadding: 40,
-} as const;
+};
 
 /**
  * Pellet budget scales with area so density stays comparable to the old map.
