@@ -27,7 +27,7 @@ async function waitFor(fn, timeoutMs) {
   return false;
 }
 
-async function openToLobby(browser, name) {
+async function openToLobby(browser, name, mode = 'ffa') {
   const ctx = await browser.newContext({ viewport: { width: 1280, height: 720 } });
   const page = await ctx.newPage();
   const client = { name, page, ctx, errors: [] };
@@ -38,6 +38,7 @@ async function openToLobby(browser, name) {
   await page.goto(BASE, { waitUntil: 'load' });
   await page.waitForFunction(() => !!window.__orbivore, null, { timeout: 15000 });
   await page.fill('#nickInput', name);
+  await page.evaluate((m) => window.__orbivore.setMode(m), mode);
   await page.click('#playOnlineBtn');
   const ok = await waitFor(async () => page.evaluate(() => window.__orbivore.getPhase() === 'lobby'), 20000);
   if (!ok) throw new Error(`${name} did not reach lobby`);
@@ -454,6 +455,127 @@ async function main() {
       await a.ctx.close().catch(() => {});
       await b.ctx.close().catch(() => {});
     }
+  }
+
+  // Teams mode: separate room pool, balanced seats, no teammate eating, team HUD.
+  {
+    const red = await openToLobby(browser, 'TeamRed', 'teams');
+    const blue = await openToLobby(browser, 'TeamBlue', 'teams');
+    try {
+      await waitFor(async () => {
+        const snaps = await Promise.all([lobbySnap(red), lobbySnap(blue)]);
+        return snaps.every((s) => s.lobby && s.lobby.players.length === 2 && s.lobby.mode === 'teams');
+      }, 12000);
+      const lobbies = await Promise.all([lobbySnap(red), lobbySnap(blue)]);
+      check(
+        'team lobby reports teams mode',
+        lobbies.every((s) => s.lobby?.mode === 'teams'),
+        lobbies.map((s) => s.lobby?.mode).join(','),
+      );
+      const seats = lobbies[0].lobby.players.map((p) => p.team);
+      check(
+        'team lobby auto-balances humans onto Red and Blue',
+        seats.includes(0) && seats.includes(1),
+        `teams=${seats.join(',')}`,
+      );
+      const tags = await red.page.evaluate(() =>
+        [...document.querySelectorAll('#lobbyList .team-tag')].map((el) => el.textContent.trim()),
+      );
+      check('team lobby shows Red/Blue tags', tags.includes('Red') && tags.includes('Blue'), tags.join(','));
+
+      await startMatchFromLobby(red);
+      const started = await waitFor(async () => {
+        const phases = await Promise.all([
+          red.page.evaluate(() => window.__orbivore.getPhase()),
+          blue.page.evaluate(() => window.__orbivore.getPhase()),
+        ]);
+        return phases.every((p) => p === 'playing');
+      }, 12000);
+      check('team match starts for both clients', started);
+
+      await sleep(800);
+      const teamState = await red.page.evaluate(() => {
+        const w = window.__orbivore.game.world;
+        const humans = w.owners.filter((o) => o.isPlayer);
+        const teams = humans.map((o) => o.team);
+        const totals = window.__orbivore.getTeamTotals();
+        const hud = [...document.querySelectorAll('#leaderList li')].map((li) => li.textContent.replace(/\s+/g, ' ').trim());
+        return { teams, totals, hud, mode: w.mode };
+      });
+      check('team match world mode is teams', teamState.mode === 'teams');
+      check(
+        'team match assigns both team colors',
+        teamState.teams.includes(0) && teamState.teams.includes(1),
+        `teams=${teamState.teams.join(',')}`,
+      );
+      check(
+        'team HUD shows two rows with percents',
+        teamState.hud.length === 2 && teamState.hud.every((row) => /%/.test(row)),
+        teamState.hud.join(' | '),
+      );
+
+      // Force same-team eat attempt on the host sim (authoritative).
+      const hostClient = (await red.page.evaluate(() => !!window.__orbivore.game.roomInfo()?.hosting))
+        ? red
+        : blue;
+      const teammateSafe = await hostClient.page.evaluate(() => {
+        const w = window.__orbivore.game.world;
+        if (!w || w.mode !== 'teams') return { ok: false, reason: 'no world' };
+        const humans = w.owners.filter((o) => o.isPlayer);
+        if (humans.length < 1) return { ok: false, reason: 'need human' };
+        const eaterOwner = humans[0];
+        const preyOwner = w.owners.find((o) => o.id !== eaterOwner.id && o.team === eaterOwner.team);
+        if (!preyOwner) return { ok: false, reason: 'no teammate' };
+        const eater = w.cells.find((c) => c.ownerId === eaterOwner.id);
+        const prey = w.cells.find((c) => c.ownerId === preyOwner.id);
+        if (!eater || !prey) return { ok: false, reason: 'missing cells' };
+        const beforePrey = prey.mass;
+        const preyId = prey.id;
+        eater.mass = Math.max(eater.mass, beforePrey * 3 + 40);
+        prey.x = eater.x;
+        prey.y = eater.y;
+        for (let i = 0; i < 8; i++) w.step(new Map());
+        const still = w.cells.some((c) => c.id === preyId);
+        return { ok: still, beforePrey, still, eaterMass: eater.mass };
+      });
+      check(
+        'teammates cannot eat each other',
+        teammateSafe.ok === true,
+        JSON.stringify(teammateSafe),
+      );
+
+      await red.page.screenshot({ path: `${OUT}/teams-match.png`, fullPage: true });
+    } finally {
+      await red.ctx.close().catch(() => {});
+      await blue.ctx.close().catch(() => {});
+    }
+  }
+
+  // Offline teams vs bots (solo Team toggle).
+  {
+    const ctx = await browser.newContext({ viewport: { width: 1280, height: 720 } });
+    const page = await ctx.newPage();
+    await page.goto(BASE, { waitUntil: 'load' });
+    await page.waitForFunction(() => !!window.__orbivore, null, { timeout: 15000 });
+    await page.fill('#nickInput', 'SoloTeam');
+    await page.evaluate(() => window.__orbivore.setMode('teams'));
+    await page.click('#playBtn');
+    const ok = await waitFor(async () => page.evaluate(() => window.__orbivore.getPhase() === 'playing'), 8000);
+    const state = await page.evaluate(() => {
+      const w = window.__orbivore.game.world;
+      const teams = [...new Set(w.owners.map((o) => o.team))];
+      const hud = [...document.querySelectorAll('#leaderList li')].map((li) => li.textContent.replace(/\s+/g, ' ').trim());
+      return { mode: w.mode, teams, hud, bots: w.owners.filter((o) => !o.isPlayer).length };
+    });
+    check('solo Team mode starts a teams arena', ok && state.mode === 'teams', JSON.stringify(state));
+    check(
+      'solo Team mode fills both colors with bots',
+      state.teams.includes(0) && state.teams.includes(1) && state.bots > 0,
+      JSON.stringify(state),
+    );
+    check('solo Team HUD is the two-team board', state.hud.length === 2 && state.hud.every((r) => /%/.test(r)), state.hud.join(' | '));
+    await page.screenshot({ path: `${OUT}/teams-solo.png`, fullPage: true });
+    await ctx.close();
   }
 
   // Realtime unreachable: the game must fall back to solo with a notice.

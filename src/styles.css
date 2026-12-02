@@ -405,10 +405,65 @@ canvas#game {
   line-height: 1.3;
 }
 
+.mode-toggle {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 6px;
+  margin: 0 0 14px;
+}
+
+.mode-opt {
+  border: var(--rule);
+  border-radius: var(--blob-b);
+  background: var(--sheet);
+  color: var(--ink-soft);
+  font-family: var(--font);
+  font-weight: 800;
+  font-size: 15px;
+  padding: 8px 10px 7px;
+  cursor: pointer;
+  box-shadow: none;
+}
+
+.mode-opt.is-active {
+  background: var(--ochre);
+  color: var(--ink);
+  box-shadow: var(--hard);
+}
+
 .nick-row {
   display: flex;
   gap: 8px;
   margin-bottom: 12px;
+}
+
+.leaderboard .team-dot {
+  display: inline-block;
+  width: 0.7em;
+  height: 0.7em;
+  border-radius: 50%;
+  border: 1.5px solid var(--ink);
+  margin-right: 0.4em;
+  vertical-align: -0.05em;
+}
+
+.lobby-list .team-tag {
+  display: inline-block;
+  margin-left: 0.45em;
+  font-size: 12px;
+  font-weight: 800;
+  padding: 1px 6px 0;
+  border-radius: 999px;
+  border: 1.5px solid var(--ink);
+  vertical-align: 0.1em;
+}
+
+.lobby-list .team-tag.team-red {
+  background: rgba(224, 98, 61, 0.22);
+}
+
+.lobby-list .team-tag.team-blue {
+  background: rgba(79, 120, 184, 0.22);
 }
 
 .nick-row input {

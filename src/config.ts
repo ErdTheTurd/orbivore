@@ -121,3 +121,15 @@ export const CELL_PALETTE = [
   '#e4879f',
   '#5d6f83',
 ] as const;
+
+/** Team mode: hand-picked red / blue from the limited palette (indices into CELL_PALETTE). */
+export const TEAM = {
+  red: 0 as const,
+  blue: 1 as const,
+  labels: ['Red Team', 'Blue Team'] as const,
+  /** Subtle arena-half tints (paper wash, not neon). */
+  wash: ['rgba(224, 98, 61, 0.055)', 'rgba(79, 120, 184, 0.055)'] as const,
+} as const;
+
+export type TeamId = typeof TEAM.red | typeof TEAM.blue;
+export type GameMode = 'ffa' | 'teams';

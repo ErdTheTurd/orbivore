@@ -1,4 +1,4 @@
-import { COLORS, PAPER, WORLD } from '../config';
+import { COLORS, PAPER, TEAM, WORLD } from '../config';
 
 const GRID_WORLD_STEP = 50;
 /** The hand-drawn grid repeats every TILE world units, so one tile can be cached and tiled. */
@@ -9,11 +9,16 @@ const WOBBLE_WORLD = 2.2;
 /** Soft off-white paper with a hand-inked grid. The grid is a cached tile, so it costs one fill per frame. */
 export class Background {
   private reducedMotion = false;
+  private teamMode = false;
   private paper: CanvasPattern | null = null;
   private grid: { pattern: CanvasPattern; key: string } | null = null;
 
   setReducedMotion(v: boolean): void {
     this.reducedMotion = v;
+  }
+
+  setTeamMode(v: boolean): void {
+    this.teamMode = v;
   }
 
   update(_dt: number): void {
@@ -65,6 +70,22 @@ export class Background {
       dpr * (viewW / 2 - camX * zoom),
       dpr * (viewH / 2 - camY * zoom),
     );
+
+    if (this.teamMode) {
+      const mid = WORLD.width * 0.5;
+      ctx.fillStyle = TEAM.wash[0];
+      ctx.fillRect(0, 0, mid, WORLD.height);
+      ctx.fillStyle = TEAM.wash[1];
+      ctx.fillRect(mid, 0, WORLD.width - mid, WORLD.height);
+      // Soft midline so the halves read without a harsh cut
+      ctx.strokeStyle = 'rgba(43, 38, 34, 0.08)';
+      ctx.lineWidth = 3;
+      ctx.beginPath();
+      ctx.moveTo(mid, 8);
+      ctx.lineTo(mid, WORLD.height - 8);
+      ctx.stroke();
+    }
+
     ctx.strokeStyle = COLORS.border;
     ctx.lineWidth = 4;
     ctx.lineCap = 'round';

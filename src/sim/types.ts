@@ -1,4 +1,7 @@
+import type { TeamId } from '../config';
+
 export type BotPersonality = 'timid' | 'hunter' | 'opportunist';
+export type { TeamId };
 
 export interface CellState {
   id: number;
@@ -67,6 +70,8 @@ export interface OwnerState {
   timeAlive: number;
   /** Anonymous per-session id for multiplayer humans; undefined for bots and offline play. */
   sid?: string;
+  /** Teams mode only; null in free-for-all. */
+  team: TeamId | null;
 }
 
 export interface WorldSnapshot {

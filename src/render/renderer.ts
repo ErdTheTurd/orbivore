@@ -65,6 +65,10 @@ export class Renderer {
     this.camera.setReducedMotion(v);
   }
 
+  setTeamMode(v: boolean): void {
+    this.background.setTeamMode(v);
+  }
+
   setAlpha(alpha: number): void {
     this.alpha = this.reducedMotion ? 1 : clamp01(alpha);
   }
