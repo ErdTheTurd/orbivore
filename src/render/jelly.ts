@@ -1,11 +1,13 @@
-import { CELL_PALETTE } from '../config';
+import { CELL_PALETTE, FONT_STACK, PAPER } from '../config';
 import { angleOf, lerp } from '../math';
+import { mixHex, shadeHex } from './color';
+import { HAND_SEGMENTS, handTable, traceHand } from './hand';
 import { splitBotLabel } from '../sim/names';
 import type { CellState } from '../sim/types';
 import { massToRadius } from '../sim/world';
 
 /** Enough verts for smooth AA outlines without looking polygonal. */
-const SEGMENTS = 48;
+const SEGMENTS = HAND_SEGMENTS;
 
 export interface JellyBody {
   cellId: number;
@@ -23,20 +25,6 @@ export interface CellDrawPose {
   name: string;
   id: number;
   mass: number;
-}
-
-function parseHex(hex: string): { r: number; g: number; b: number } {
-  const h = hex.replace('#', '');
-  return {
-    r: parseInt(h.slice(0, 2), 16),
-    g: parseInt(h.slice(2, 4), 16),
-    b: parseInt(h.slice(4, 6), 16),
-  };
-}
-
-function shade(hex: string, t: number): string {
-  const { r, g, b } = parseHex(hex);
-  return `rgb(${Math.round(r * t)},${Math.round(g * t)},${Math.round(b * t)})`;
 }
 
 /** Understated physical rim wobble — flat fill, darker same-hue border. */
@@ -109,86 +97,94 @@ export class JellySystem {
   drawCell(ctx: CanvasRenderingContext2D, cell: CellDrawPose, showName: boolean, alpha = 1): void {
     const b = this.bodies.get(cell.id);
     const r = massToRadius(cell.displayMass);
-    const color = CELL_PALETTE[cell.color % CELL_PALETTE.length] ?? '#3b82f6';
-    const border = shade(color, 0.62);
+    const color = CELL_PALETTE[cell.color % CELL_PALETTE.length] ?? CELL_PALETTE[0];
+    const ink = mixHex(color, PAPER.ink, 0.42);
+    const table = handTable(cell.id);
+    const offsets = b ? b.offsets : null;
 
     ctx.save();
     ctx.globalAlpha = alpha;
     ctx.translate(cell.x, cell.y);
-
-    ctx.beginPath();
-    for (let i = 0; i <= SEGMENTS; i++) {
-      const idx = i % SEGMENTS;
-      const ang = (idx / SEGMENTS) * Math.PI * 2;
-      const off = b ? b.offsets[idx]! : 0;
-      const rr = r + off;
-      const x = Math.cos(ang) * rr;
-      const y = Math.sin(ang) * rr;
-      if (i === 0) ctx.moveTo(x, y);
-      else ctx.lineTo(x, y);
-    }
-    ctx.closePath();
-    // Crisp AA: round joins on the stroked rim
     ctx.lineJoin = 'round';
     ctx.lineCap = 'round';
+
+    traceHand(ctx, r, table, offsets);
     ctx.fillStyle = color;
     ctx.fill();
-    ctx.strokeStyle = border;
-    ctx.lineWidth = Math.max(3, r * 0.085);
+    ctx.strokeStyle = ink;
+    ctx.lineWidth = Math.max(2.6, r * 0.07);
     ctx.stroke();
+
+    // Heavier pen pressure over one stretch of the rim: varied line weight, no per-segment strokes.
+    const heavyFrom = (cell.id * 11) % SEGMENTS;
+    traceHand(ctx, r, table, offsets, heavyFrom, Math.floor(SEGMENTS * 0.26));
+    ctx.lineWidth = Math.max(4, r * 0.13);
+    ctx.strokeStyle = shadeHex(color, 0.5);
+    ctx.globalAlpha = alpha * 0.8;
+    ctx.stroke();
+    ctx.globalAlpha = alpha;
+
+    if (r > 14) {
+      ctx.beginPath();
+      ctx.arc(0, 0, r * 0.7, Math.PI * 1.1, Math.PI * 1.36);
+      ctx.strokeStyle = mixHex(color, '#ffffff', 0.6);
+      ctx.lineWidth = Math.max(2, r * 0.055);
+      ctx.globalAlpha = alpha * 0.85;
+      ctx.stroke();
+      ctx.globalAlpha = alpha;
+    }
 
     if (showName && r > 12) {
       const { base, botTag } = splitBotLabel(cell.name);
-      // Slightly smaller base font when the [BOT] tag is present so the label still fits
-      const nameSize = Math.max(10, Math.min(botTag ? 17 : 20, r * (botTag ? 0.34 : 0.38)));
-      const tagSize = Math.max(8, nameSize * 0.72);
-      const massSize = Math.max(9, Math.min(14, r * 0.26));
+      const nameSize = Math.max(11, Math.min(botTag ? 18 : 21, r * (botTag ? 0.34 : 0.38)));
+      const tagSize = Math.max(9, nameSize * 0.7);
+      const massSize = Math.max(10, Math.min(15, r * 0.27));
       const nameY = -massSize * 0.35;
       ctx.textBaseline = 'middle';
       ctx.lineJoin = 'round';
+      const nameFont = (px: number) => `700 ${px}px ${FONT_STACK}`;
 
       if (botTag) {
         ctx.textAlign = 'left';
-        ctx.font = `700 ${nameSize}px Outfit, system-ui, sans-serif`;
+        ctx.font = nameFont(nameSize);
         const baseGap = ' ';
         const baseW = ctx.measureText(base + baseGap).width;
-        ctx.font = `700 ${tagSize}px Outfit, system-ui, sans-serif`;
+        ctx.font = nameFont(tagSize);
         const tagW = ctx.measureText(botTag).width;
         let x = -(baseW + tagW) / 2;
 
-        ctx.font = `700 ${nameSize}px Outfit, system-ui, sans-serif`;
-        ctx.lineWidth = Math.max(3, nameSize * 0.28);
-        ctx.strokeStyle = 'rgba(0,0,0,0.75)';
-        ctx.strokeText(base + baseGap, x, nameY);
-        ctx.fillStyle = '#ffffff';
-        ctx.fillText(base + baseGap, x, nameY);
+        ctx.font = nameFont(nameSize);
+        drawLabel(ctx, base + baseGap, x, nameY, nameSize, '#ffffff');
         x += baseW;
 
-        ctx.font = `700 ${tagSize}px Outfit, system-ui, sans-serif`;
-        ctx.lineWidth = Math.max(2.5, tagSize * 0.28);
-        ctx.strokeStyle = 'rgba(0,0,0,0.7)';
-        ctx.strokeText(botTag, x, nameY);
-        ctx.fillStyle = 'rgba(255,255,255,0.72)';
-        ctx.fillText(botTag, x, nameY);
+        ctx.font = nameFont(tagSize);
+        drawLabel(ctx, botTag, x, nameY, tagSize, 'rgba(255,255,255,0.8)');
       } else {
         ctx.textAlign = 'center';
-        ctx.font = `700 ${nameSize}px Outfit, system-ui, sans-serif`;
-        ctx.lineWidth = Math.max(3, nameSize * 0.28);
-        ctx.strokeStyle = 'rgba(0,0,0,0.75)';
-        ctx.strokeText(base, 0, nameY);
-        ctx.fillStyle = '#ffffff';
-        ctx.fillText(base, 0, nameY);
+        ctx.font = nameFont(nameSize);
+        drawLabel(ctx, base, 0, nameY, nameSize, '#ffffff');
       }
 
       ctx.textAlign = 'center';
-      ctx.font = `600 ${massSize}px Outfit, system-ui, sans-serif`;
-      ctx.lineWidth = Math.max(2.5, massSize * 0.26);
-      ctx.strokeStyle = 'rgba(0,0,0,0.75)';
-      ctx.strokeText(String(Math.floor(cell.mass)), 0, nameSize * 0.55);
-      ctx.fillStyle = '#ffffff';
-      ctx.fillText(String(Math.floor(cell.mass)), 0, nameSize * 0.55);
+      ctx.font = `600 ${massSize}px ${FONT_STACK}`;
+      drawLabel(ctx, String(Math.floor(cell.mass)), 0, nameSize * 0.55, massSize, '#ffffff');
     }
 
     ctx.restore();
   }
+}
+
+function drawLabel(
+  ctx: CanvasRenderingContext2D,
+  text: string,
+  x: number,
+  y: number,
+  size: number,
+  fill: string,
+): void {
+  ctx.lineWidth = Math.max(2.5, size * 0.3);
+  ctx.strokeStyle = 'rgba(43, 38, 34, 0.82)';
+  ctx.strokeText(text, x, y);
+  ctx.fillStyle = fill;
+  ctx.fillText(text, x, y);
 }

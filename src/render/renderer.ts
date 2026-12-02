@@ -1,4 +1,4 @@
-import { CELL_PALETTE, PHYSICS, VIRUS } from '../config';
+import { CELL_PALETTE, PAPER, PHYSICS, VIRUS } from '../config';
 import { lerp } from '../math';
 import type { EjectileState } from '../sim/types';
 import type { World } from '../sim/world';
@@ -6,6 +6,9 @@ import { massToRadius } from '../sim/world';
 import { Background } from './background';
 import { Camera } from './camera';
 import { JellySystem } from './jelly';
+import { mixHex } from './color';
+import { PelletSprites, pelletHueIndex, PELLET_VARIANTS } from './pellets';
+import { handTable, traceHand } from './hand';
 import { ParticlePool } from './particles';
 
 interface MergeGhost {
@@ -31,6 +34,7 @@ export class Renderer {
   readonly particles = new ParticlePool();
   readonly jelly = new JellySystem();
   readonly background = new Background();
+  readonly pellets = new PelletSprites();
 
   width = 0;
   height = 0;
@@ -202,10 +206,7 @@ export class Renderer {
     for (const f of world.food) {
       if (f.x < left || f.x > right || f.y < top || f.y > bottom) continue;
       const fr = Math.max(6.5, massToRadius(f.mass) * 1.35);
-      ctx.beginPath();
-      ctx.fillStyle = `hsl(${f.hue}, 72%, 46%)`;
-      ctx.arc(f.x, f.y, fr, 0, Math.PI * 2);
-      ctx.fill();
+      this.pellets.draw(ctx, pelletHueIndex(f.hue), f.id % PELLET_VARIANTS, f.x, f.y, fr);
     }
 
     for (const e of world.ejectiles) {
@@ -247,20 +248,9 @@ export class Renderer {
   }
 
   private drawEjectile(ctx: CanvasRenderingContext2D, e: EjectileState, x: number, y: number): void {
-    const color = CELL_PALETTE[e.color % CELL_PALETTE.length] ?? '#3b82f6';
     const r = Math.max(PHYSICS.ejectVisualMinRadius, massToRadius(e.mass) * 1.45);
-    const hex = color.replace('#', '');
-    const cr = parseInt(hex.slice(0, 2), 16);
-    const cg = parseInt(hex.slice(2, 4), 16);
-    const cb = parseInt(hex.slice(4, 6), 16);
-    ctx.beginPath();
-    ctx.fillStyle = color;
-    ctx.arc(x, y, r, 0, Math.PI * 2);
-    ctx.fill();
-    ctx.strokeStyle = `rgb(${Math.round(cr * 0.62)},${Math.round(cg * 0.62)},${Math.round(cb * 0.62)})`;
-    ctx.lineWidth = 2.5;
-    ctx.lineJoin = 'round';
-    ctx.stroke();
+    const idx = e.color % CELL_PALETTE.length;
+    this.pellets.draw(ctx, idx, e.id % PELLET_VARIANTS, x, y, r);
   }
 
   private drawMergeGhosts(ctx: CanvasRenderingContext2D): void {
@@ -268,7 +258,7 @@ export class Renderer {
       const t = clamp01(g.life / g.maxLife);
       const ease = t * t * (3 - 2 * t);
       const r = lerp(g.fromR, g.toR, ease);
-      const color = CELL_PALETTE[g.color % CELL_PALETTE.length] ?? '#3b82f6';
+      const color = CELL_PALETTE[g.color % CELL_PALETTE.length] ?? CELL_PALETTE[0];
       ctx.save();
       ctx.globalAlpha = 0.85 * (1 - ease);
       ctx.beginPath();
@@ -292,13 +282,15 @@ export class Renderer {
     for (const v of world.viruses) {
       if (v.x + r < left || v.x - r > right || v.y + r < top || v.y - r > bottom) continue;
       const seed = (v.id * 1103515245 + 12345) >>> 0;
+      const table = handTable(v.id);
 
-      ctx.beginPath();
-      ctx.arc(v.x, v.y, r * 0.72, 0, Math.PI * 2);
+      ctx.save();
+      ctx.translate(v.x, v.y);
+      traceHand(ctx, r * 0.72, table);
       ctx.fillStyle = VIRUS.color;
       ctx.fill();
       ctx.strokeStyle = VIRUS.border;
-      ctx.lineWidth = 3.5;
+      ctx.lineWidth = 3;
       ctx.lineJoin = 'round';
       ctx.stroke();
 
@@ -308,23 +300,24 @@ export class Renderer {
         const tip = r * (1.05 + ((seed + i * 97) % 7) * 0.04);
         const base = r * 0.62;
         const half = 0.11 + ((seed + i) % 5) * 0.012;
-        const tx = v.x + Math.cos(ang) * tip;
-        const ty = v.y + Math.sin(ang) * tip;
-        const bx1 = v.x + Math.cos(ang - half) * base;
-        const by1 = v.y + Math.sin(ang - half) * base;
-        const bx2 = v.x + Math.cos(ang + half) * base;
-        const by2 = v.y + Math.sin(ang + half) * base;
+        const tx = Math.cos(ang) * tip;
+        const ty = Math.sin(ang) * tip;
+        const bx1 = Math.cos(ang - half) * base;
+        const by1 = Math.sin(ang - half) * base;
+        const bx2 = Math.cos(ang + half) * base;
+        const by2 = Math.sin(ang + half) * base;
         ctx.beginPath();
         ctx.moveTo(bx1, by1);
         ctx.lineTo(tx, ty);
         ctx.lineTo(bx2, by2);
         ctx.closePath();
-        ctx.fillStyle = i % 3 === 0 ? VIRUS.border : VIRUS.color;
+        ctx.fillStyle = i % 3 === 0 ? mixHex(VIRUS.color, PAPER.ink, 0.3) : VIRUS.color;
         ctx.fill();
         ctx.strokeStyle = VIRUS.border;
         ctx.lineWidth = 1.5;
         ctx.stroke();
       }
+      ctx.restore();
     }
   }
 

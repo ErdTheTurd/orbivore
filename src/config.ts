@@ -37,8 +37,8 @@ export const VIRUS = {
   popMinMass: 55,
   /** How many pieces a popped cell splits into */
   popPieces: 8,
-  color: '#3cb85c',
-  border: '#1a6b36',
+  color: '#86a94f',
+  border: '#2b2622',
 } as const;
 
 export const PHYSICS = {
@@ -80,27 +80,44 @@ export const CAMERA = {
   maxZoom: 1.35,
 } as const;
 
-export const COLORS = {
-  arena: '#f2f3f0',
-  grid: 'rgba(40, 55, 45, 0.055)',
-  border: 'rgba(40, 55, 45, 0.16)',
-  ink: '#1a1a1a',
-  mute: '#5c6570',
-  panel: 'rgba(24, 28, 32, 0.82)',
-  accent: '#2b6cb0',
-  danger: '#c53030',
+/** Display face for canvas labels and UI; loaded from self-hosted Baloo 2 (SIL OFL). */
+export const FONT_STACK = '"Baloo 2", system-ui, sans-serif';
+
+/**
+ * Hand-picked ink-and-paper palette. Every visible color in the game comes from
+ * here: 8 cell hues, pellets tint from the same hues, and UI uses paper + ink.
+ */
+export const PAPER = {
+  paper: '#f4efe2',
+  card: '#fbf7ec',
+  sheet: '#efe7d3',
+  ink: '#2b2622',
+  inkSoft: '#6f655a',
+  ochre: '#efb24a',
+  vermilion: '#e0623d',
+  danger: '#b8402a',
+  cornflower: '#4f78b8',
 } as const;
 
-/** Flat, bright original palette — not agar's skin set. */
+export const COLORS = {
+  arena: PAPER.paper,
+  grid: 'rgba(43, 38, 34, 0.085)',
+  border: PAPER.ink,
+  ink: PAPER.ink,
+  mute: PAPER.inkSoft,
+  panel: PAPER.card,
+  accent: PAPER.cornflower,
+  danger: PAPER.danger,
+} as const;
+
+/** Cell hues, ordered so neighbouring spawn indices contrast. */
 export const CELL_PALETTE = [
-  '#e85d4c',
-  '#3b82f6',
-  '#22a06b',
-  '#d97706',
-  '#7c3aed',
-  '#db2777',
-  '#0891b2',
-  '#65a30d',
-  '#ea580c',
-  '#4f46e5',
+  '#e0623d',
+  '#4f78b8',
+  '#86a94f',
+  '#efb24a',
+  '#8a5a9b',
+  '#3c9a8a',
+  '#e4879f',
+  '#5d6f83',
 ] as const;
