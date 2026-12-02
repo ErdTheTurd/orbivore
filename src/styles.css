@@ -125,6 +125,22 @@ canvas#game {
   box-shadow: 0 8px 22px rgba(20, 28, 24, 0.12);
 }
 
+.room-chip {
+  position: absolute;
+  top: max(16px, env(safe-area-inset-top));
+  left: max(16px, env(safe-area-inset-left));
+  padding: 10px 14px;
+  border-radius: 12px;
+  background:
+    linear-gradient(165deg, rgba(42, 48, 56, 0.92), rgba(22, 26, 30, 0.88));
+  color: #fff;
+  font-size: 14px;
+  font-weight: 800;
+  font-variant-numeric: tabular-nums;
+  border: 1px solid var(--panel-edge);
+  box-shadow: 0 8px 22px rgba(20, 28, 24, 0.12);
+}
+
 .fps-chip {
   position: absolute;
   bottom: max(18px, env(safe-area-inset-bottom));
@@ -341,6 +357,16 @@ canvas#game {
 
 .btn-primary:hover {
   background: #245a96;
+}
+
+.btn:disabled {
+  opacity: 0.6;
+  cursor: progress;
+}
+
+.solo-btn {
+  width: 100%;
+  margin-bottom: 14px;
 }
 
 .btn-ghost {
