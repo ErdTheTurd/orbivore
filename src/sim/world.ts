@@ -1,6 +1,6 @@
 import { FOOD, PHYSICS, PLAYER, TICK_DT, VIRUS, WORLD } from '../config';
 import { clamp, dist2, len } from '../math';
-import { randomBotName, randomPersonality } from './names';
+import { randomBotName, randomPersonality, sanitizePlayerName } from './names';
 import { Rng } from './rng';
 import type {
   BotPersonality,
@@ -66,7 +66,7 @@ export class World {
       this.spawnFood(true);
     }
 
-    const player = this.createOwner(playerName.trim() || 'You', true, null);
+    const player = this.createOwner(sanitizePlayerName(playerName), true, null);
     this.playerOwnerId = player.id;
     const px = this.rng.range(800, this.width - 800);
     const py = this.rng.range(800, this.height - 800);
