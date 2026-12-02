@@ -6,6 +6,7 @@ import {
   SPAWN,
   TEAM,
   TICK_DT,
+  TRAIL,
   VIRUS,
   WORLD,
   type GameMode,
@@ -41,6 +42,10 @@ export const IDLE_INTENT: InputIntent = Object.freeze({
   eject: false,
 });
 
+const FOOD_MARGIN = 60;
+/** Coarse bin size for balanced pellet respawns. */
+const FOOD_BIN = 400;
+
 function massToRadius(mass: number): number {
   return PHYSICS.radiusScale * Math.sqrt(Math.max(mass, 0.01));
 }
@@ -63,6 +68,8 @@ export class World {
   hotspots: HotspotState[] = [];
   owners: OwnerState[] = [];
   foodDebt = 0;
+  private densityGrid: Uint32Array | null = null;
+  private densityTick = -Infinity;
   events: SimEvent[] = [];
   /** Target number of AI bots; multiplayer rooms shrink this as humans join. */
   botTarget: number = PHYSICS.botCount;
@@ -127,7 +134,7 @@ export class World {
   private bootstrapArena(): void {
     this.spawnHotspots();
     for (let i = 0; i < FOOD.count; i++) {
-      this.spawnFood(true);
+      this.spawnFoodUniform();
     }
     this.spawnViruses();
   }
@@ -282,42 +289,91 @@ export class World {
     return cell;
   }
 
-  private spawnFood(anywhere = false): void {
-    const margin = 60;
-    let x = this.rng.range(margin, this.width - margin);
-    let y = this.rng.range(margin, this.height - margin);
+  /** Bootstrap: every starting pellet lands uniformly so the opening view is never empty. */
+  private spawnFoodUniform(): void {
+    this.pushFood(this.rng.range(FOOD_MARGIN, this.width - FOOD_MARGIN), this.rng.range(FOOD_MARGIN, this.height - FOOD_MARGIN), 1);
+  }
 
-    const useHotspot = this.hotspots.length > 0 && (anywhere || this.rng.next() < HOTSPOT.bias);
-    if (useHotspot) {
+  /** Respawn path: hotspots, short trails, or the emptiest of a few uniform candidates. Returns pellets added. */
+  private respawnFoodPellets(): number {
+    const roll = this.rng.next();
+    if (this.hotspots.length && roll < HOTSPOT.bias) {
       const h = this.hotspots[this.rng.int(0, this.hotspots.length - 1)]!;
       const a = this.rng.range(0, Math.PI * 2);
       const d = this.rng.range(0, h.radius) * Math.sqrt(this.rng.next());
-      x = clamp(h.x + Math.cos(a) * d, margin, this.width - margin);
-      y = clamp(h.y + Math.sin(a) * d, margin, this.height - margin);
-    } else if (!anywhere) {
-      // Prefer empty-looking spots away from player centroid
-      const pc = this.playerCentroid();
-      if (pc) {
-        for (let tries = 0; tries < 6; tries++) {
-          const tx = this.rng.range(margin, this.width - margin);
-          const ty = this.rng.range(margin, this.height - margin);
-          if (dist2(tx, ty, pc.x, pc.y) > 900 * 900) {
-            x = tx;
-            y = ty;
-            break;
-          }
-        }
+      this.pushFood(
+        clamp(h.x + Math.cos(a) * d, FOOD_MARGIN, this.width - FOOD_MARGIN),
+        clamp(h.y + Math.sin(a) * d, FOOD_MARGIN, this.height - FOOD_MARGIN),
+        1,
+      );
+      return 1;
+    }
+    if (roll < HOTSPOT.bias + TRAIL.chance) return this.spawnFoodTrail();
+
+    const grid = this.densityGridFresh();
+    let bestX = 0;
+    let bestY = 0;
+    let bestCount = Infinity;
+    for (let t = 0; t < 3; t++) {
+      const x = this.rng.range(FOOD_MARGIN, this.width - FOOD_MARGIN);
+      const y = this.rng.range(FOOD_MARGIN, this.height - FOOD_MARGIN);
+      const count = grid[this.binIndex(x, y)] ?? 0;
+      if (count < bestCount) {
+        bestCount = count;
+        bestX = x;
+        bestY = y;
       }
     }
+    this.pushFood(bestX, bestY, 1);
+    return 1;
+  }
 
+  /** A short, slightly smaller pellet line between hotspots so open ground still has something to chase. */
+  private spawnFoodTrail(): number {
+    const room = FOOD.count - this.food.length;
+    const n = Math.min(TRAIL.length, room);
+    if (n < 1) return 0;
+    const ang = this.rng.range(0, Math.PI * 2);
+    const dx = Math.cos(ang) * TRAIL.spacing;
+    const dy = Math.sin(ang) * TRAIL.spacing;
+    let x = this.rng.range(FOOD_MARGIN, this.width - FOOD_MARGIN);
+    let y = this.rng.range(FOOD_MARGIN, this.height - FOOD_MARGIN);
+    for (let i = 0; i < n; i++) {
+      this.pushFood(clamp(x, FOOD_MARGIN, this.width - FOOD_MARGIN), clamp(y, FOOD_MARGIN, this.height - FOOD_MARGIN), TRAIL.massScale);
+      x += dx;
+      y += dy;
+    }
+    return n;
+  }
+
+  private pushFood(x: number, y: number, massScale: number): void {
     this.food.push({
       id: this.allocId(),
       x,
       y,
-      mass: FOOD.mass * this.rng.range(0.85, 1.2),
+      mass: FOOD.mass * this.rng.range(0.85, 1.2) * massScale,
       hue: this.rng.range(0, 360),
       alive: true,
     });
+    if (this.densityGrid) this.densityGrid[this.binIndex(x, y)]! += 1;
+  }
+
+  private binIndex(x: number, y: number): number {
+    const bx = Math.ceil(this.width / FOOD_BIN);
+    const cx = Math.min(bx - 1, Math.max(0, Math.floor(x / FOOD_BIN)));
+    const cy = Math.min(Math.ceil(this.height / FOOD_BIN) - 1, Math.max(0, Math.floor(y / FOOD_BIN)));
+    return cy * bx + cx;
+  }
+
+  /** Pellet counts per coarse bin; recounted periodically so eaten pellets stop skewing spawns. */
+  private densityGridFresh(): Uint32Array {
+    if (!this.densityGrid || this.tick - this.densityTick >= 30) {
+      const grid = new Uint32Array(Math.ceil(this.width / FOOD_BIN) * Math.ceil(this.height / FOOD_BIN));
+      for (const f of this.food) grid[this.binIndex(f.x, f.y)]! += 1;
+      this.densityGrid = grid;
+      this.densityTick = this.tick;
+    }
+    return this.densityGrid;
   }
 
   private spawnBot(forcePersonality?: BotPersonality, massOverride?: number): void {
@@ -873,8 +929,7 @@ export class World {
   private respawnFood(): void {
     this.foodDebt += FOOD.respawnPerTick;
     while (this.foodDebt >= 1 && this.food.length < FOOD.count) {
-      this.foodDebt -= 1;
-      this.spawnFood(false);
+      this.foodDebt -= this.respawnFoodPellets();
     }
     if (this.food.length >= FOOD.count) this.foodDebt = 0;
   }

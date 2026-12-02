@@ -28,8 +28,19 @@ export const HOTSPOT = {
   count: 5,
   radius: 520,
   /** Fraction of respawns biased into a hotspot. */
-  bias: 0.55,
+  bias: 0.3,
   driftSpeed: 28,
+} as const;
+
+/** Short pellet lines dropped on open ground between hotspots. */
+export const TRAIL = {
+  /** Fraction of respawns that start a trail instead of a single pellet. */
+  chance: 0.1,
+  length: 6,
+  /** World units between trail pellets. */
+  spacing: 75,
+  /** Trail pellets are a little smaller than a normal bloom. */
+  massScale: 0.7,
 } as const;
 
 export const PLAYER = {
@@ -124,9 +135,11 @@ export const CAMERA = {
 
 /** Interest radius for host food snapshot culling (world units). */
 export const NET_AOI = {
-  /** Pad beyond mass-based view so food streams in before it is on screen. */
-  foodPad: 700,
+  /** Pad beyond the camera extent so food streams in before it is on screen. */
+  foodPad: 500,
   minRadius: 1600,
+  /** Reaches the corner of a tall phone viewport (about 2.2:1), not just the width. */
+  reach: 1.25,
 } as const;
 
 /** Display face for canvas labels and UI; loaded from self-hosted Baloo 2 (SIL OFL). */
