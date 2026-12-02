@@ -46,11 +46,18 @@ export const PHYSICS = {
   radiusScale: 4.2,
   baseSpeed: 340,
   speedMassExponent: 0.38,
-  /** Steer responsiveness (1/s). Bigger cells divide this by mass^exp → heavier feel. */
-  steerRate: 7.2,
-  steerMassExponent: 0.28,
+  /**
+   * Steer snap rate (1/s). High enough that velocity tracks the pointer with
+   * almost no lag — classic genre feel, not floaty glide.
+   */
+  friction: 26,
+  /**
+   * World-space pointer offset that maps to full speed. Closer = slower,
+   * farther = capped. Joystick already supplies 0–1 magnitude.
+   */
+  pointerSpeedRadius: 170,
   /** Soft leftover of split/eject launch (per tick multiplier). */
-  splitDecay: 0.972,
+  splitDecay: 0.965,
   eatRatio: 1.18,
   eatOverlap: 0.72,
   ejectDecay: 0.984,

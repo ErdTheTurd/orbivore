@@ -28,10 +28,163 @@ async function parkSafe(page, x = 420, y = 420) {
   }, { x, y });
 }
 
+/** Empty corner/edge pixels must match the arena wash (no smear / uncleared HiDPI leftovers). */
+async function assertNoSmear(page, label) {
+  return page.evaluate((label) => {
+    const r = window.__orbivore.game.renderer;
+    const w = window.__orbivore.game.world;
+    const canvas = r.canvas;
+    const ctx = r.ctx;
+    // Clear entities from the visible frustum so corners are empty wash
+    const zoom = r.camera.zoom || 1;
+    const halfW = r.width / zoom / 2;
+    const halfH = r.height / zoom / 2;
+    const cx = r.camera.x;
+    const cy = r.camera.y;
+    const margin = 90;
+    const inEdge = (x, y) => {
+      const lx = x - (cx - halfW);
+      const ly = y - (cy - halfH);
+      return lx < margin || ly < margin || lx > halfW * 2 - margin || ly > halfH * 2 - margin;
+    };
+    w.food = w.food.filter((f) => !inEdge(f.x, f.y));
+    w.viruses = w.viruses.filter((v) => !inEdge(v.x, v.y));
+    for (const c of w.cells) {
+      if (!c.isPlayer && inEdge(c.x, c.y)) {
+        c.x = cx;
+        c.y = cy + halfH + 400;
+      }
+    }
+    // Force a draw on next frame by nudging
+    r.draw(w);
+
+    const pick = (x, y) => {
+      const d = ctx.getImageData(x, y, 1, 1).data;
+      return [d[0], d[1], d[2]];
+    };
+    const nearWash = (rgb) => {
+      // Gradient wash spans roughly #f5f6f3 → #eceee9
+      const minC = 220;
+      const maxC = 250;
+      return rgb[0] >= minC && rgb[0] <= maxC && rgb[1] >= minC && rgb[1] <= maxC && rgb[2] >= minC && rgb[2] <= maxC;
+    };
+    const W = canvas.width;
+    const H = canvas.height;
+    const samples = [
+      pick(1, 1),
+      pick(W - 2, 1),
+      pick(1, H - 2),
+      pick(W - 2, H - 2),
+      pick(Math.floor(W * 0.97), Math.floor(H * 0.5)),
+      pick(Math.floor(W * 0.5), Math.floor(H * 0.97)),
+      pick(Math.floor(W * 0.85), Math.floor(H * 0.12)),
+      pick(Math.floor(W * 0.12), Math.floor(H * 0.85)),
+    ];
+    const bad = samples.filter((rgb) => !nearWash(rgb));
+    return {
+      label,
+      dpr: r.dpr,
+      canvas: [W, H],
+      samples,
+      bad,
+      ok: bad.length === 0 && W >= r.width && H >= r.height,
+    };
+  }, label);
+}
+
+/** Cell should reach a fixed pointer target quickly without large overshoot. */
+async function measureSteer(page, mass, travel = 220) {
+  return page.evaluate(
+    async ({ mass, travel }) => {
+      const w = window.__orbivore.game.world;
+      const keep = w.playerCells()[0];
+      if (!keep) return { ok: false, reason: 'no-cell' };
+      w.cells = w.cells.filter((c) => !c.isPlayer || c.id === keep.id);
+      // Push other cells / viruses far away (do not delete — later tests need viruses)
+      for (const c of w.cells) {
+        if (!c.isPlayer) {
+          c.x = 4800;
+          c.y = 4800;
+        }
+      }
+      for (const v of w.viruses) {
+        v.x = 4700;
+        v.y = 4700;
+      }
+      const startX = 1400;
+      const startY = 1400;
+      const targetX = startX + travel;
+      const targetY = startY;
+      keep.x = startX;
+      keep.y = startY;
+      keep.vx = 0;
+      keep.vy = 0;
+      keep.mass = mass;
+      keep.displayMass = mass;
+      keep.mergeTimer = 0;
+
+      window.__orbivore.aimAt(targetX, targetY);
+
+      const reachR = 70;
+      let reachedAt = null;
+      let maxOvershoot = 0;
+      let peakSpeed = 0;
+      const started = performance.now();
+      const timeout = mass > 80 ? 5000 : 3200;
+
+      await new Promise((resolve) => {
+        const step = () => {
+          const c = w.playerCells()[0];
+          if (!c) {
+            resolve();
+            return;
+          }
+          window.__orbivore.aimAt(targetX, targetY);
+          const dist = Math.hypot(c.x - targetX, c.y - targetY);
+          const speed = Math.hypot(c.vx, c.vy);
+          peakSpeed = Math.max(peakSpeed, speed);
+          if (c.x > targetX) maxOvershoot = Math.max(maxOvershoot, c.x - targetX);
+          if (dist <= reachR && reachedAt == null) reachedAt = performance.now() - started;
+          const elapsed = performance.now() - started;
+          if ((reachedAt != null && speed < 60) || elapsed > timeout) {
+            resolve();
+            return;
+          }
+          requestAnimationFrame(step);
+        };
+        requestAnimationFrame(step);
+      });
+
+      const cell = w.playerCells()[0];
+      const finalDist = cell ? Math.hypot(cell.x - targetX, cell.y - targetY) : 9999;
+      // Snappy classic feel: small cells cover ~220u in under ~2.2s; large under ~4s.
+      const limitMs = mass > 80 ? 4000 : 2200;
+      const ok =
+        reachedAt != null &&
+        reachedAt <= limitMs &&
+        maxOvershoot < 100 &&
+        finalDist < 140;
+      return {
+        ok,
+        mass,
+        travel,
+        reachedMs: reachedAt,
+        overshoot: maxOvershoot,
+        finalDist,
+        peakSpeed,
+        limitMs,
+      };
+    },
+    { mass, travel },
+  );
+}
+
 async function runDesktop() {
   const browser = await chromium.launch({ headless: true });
+  // deviceScaleFactor 2 reproduces the HiDPI smear that DPR=1 hides
   const context = await browser.newContext({
     viewport: { width: 1280, height: 720 },
+    deviceScaleFactor: 2,
     recordVideo: { dir: OUT, size: { width: 1280, height: 720 } },
   });
   const page = await context.newPage();
@@ -81,6 +234,77 @@ async function runDesktop() {
   });
   log.push(`splitDenied=${JSON.stringify(deniedToast)}`);
   await page.screenshot({ path: path.join(OUT, 'orbivore-split-denied.png') });
+
+  // --- Smear regression (HiDPI clear) ---
+  await parkSafe(page, 900, 900);
+  await page.evaluate(() => {
+    for (const c of window.__orbivore.game.world.playerCells()) {
+      c.mass = 70;
+      c.displayMass = 70;
+    }
+  });
+  for (let i = 0; i < 20; i++) {
+    await page.evaluate((i) => {
+      const pc = window.__orbivore.game.world.playerCentroid();
+      window.__orbivore.aimAt(pc.x + Math.cos(i / 4) * 240, pc.y + Math.sin(i / 4) * 180);
+    }, i);
+    await sleep(40);
+  }
+  // Mid-game resize + zoom stress
+  await page.setViewportSize({ width: 1100, height: 640 });
+  await sleep(150);
+  await page.setViewportSize({ width: 1280, height: 720 });
+  await sleep(150);
+  const smear = await assertNoSmear(page, 'desktop-dpr2');
+  log.push(`smear=${JSON.stringify(smear)}`);
+  await page.screenshot({ path: path.join(OUT, 'orbivore-smear-after.png') });
+
+  // --- Steer: small + large mass reach pointer without overshoot ---
+  await parkSafe(page, 1400, 1400);
+  const steerSmall = await measureSteer(page, 18, 220);
+  log.push(`steerSmall=${JSON.stringify(steerSmall)}`);
+  await page.screenshot({ path: path.join(OUT, 'orbivore-steer-small.png') });
+  const steerLarge = await measureSteer(page, 160, 180);
+  log.push(`steerLarge=${JSON.stringify(steerLarge)}`);
+  await page.screenshot({ path: path.join(OUT, 'orbivore-steer-large.png') });
+  // Restore a virus near play area for the later pop check
+  await page.evaluate(() => {
+    const w = window.__orbivore.game.world;
+    if (!w.viruses.length) {
+      w.viruses.push({ id: w.nextId++, x: 2000, y: 2000, mass: 100 });
+    } else {
+      w.viruses[0].x = 2000;
+      w.viruses[0].y = 2000;
+    }
+  });
+
+  // Steer feel clip: dart to targets at small then large mass
+  await parkSafe(page, 1000, 1000);
+  await page.evaluate(() => {
+    for (const c of window.__orbivore.game.world.playerCells()) {
+      c.mass = 22;
+      c.displayMass = 22;
+      c.vx = 0;
+      c.vy = 0;
+    }
+  });
+  for (let i = 0; i < 55; i++) {
+    await page.evaluate((i) => {
+      const pc = window.__orbivore.game.world.playerCentroid();
+      if (!pc) return;
+      if (i === 28) {
+        for (const c of window.__orbivore.game.world.playerCells()) {
+          c.mass = 140;
+          c.displayMass = 140;
+        }
+      }
+      const t = i / 5;
+      const rad = i < 28 ? 260 : 200;
+      window.__orbivore.aimAt(pc.x + Math.cos(t) * rad, pc.y + Math.sin(t * 1.15) * rad * 0.75);
+    }, i);
+    await sleep(45);
+  }
+  await page.screenshot({ path: path.join(OUT, 'orbivore-steer-clip-frame.png') });
 
   // Eat a bit for mass growth while sampling frame-time consistency
   await page.evaluate(() => {
@@ -323,7 +547,12 @@ async function runDesktop() {
     const newest = videos
       .map((f) => ({ f, t: fs.statSync(path.join(OUT, f)).mtimeMs }))
       .sort((a, b) => b.t - a.t)[0];
-    if (newest) fs.renameSync(path.join(OUT, newest.f), path.join(OUT, 'orbivore-playtest-desktop.webm'));
+    if (newest) {
+      const desktopWebm = path.join(OUT, 'orbivore-playtest-desktop.webm');
+      const steerWebm = path.join(OUT, 'orbivore-steer-demo.webm');
+      fs.renameSync(path.join(OUT, newest.f), desktopWebm);
+      fs.copyFileSync(desktopWebm, steerWebm);
+    }
   }
 
   return {
@@ -331,6 +560,12 @@ async function runDesktop() {
     titleOk,
     titleNarrowOk,
     focusOk: focusTag === 'CANVAS' || focusTag === 'BODY',
+    smearOk: !!smear.ok,
+    smear,
+    steerSmallOk: !!steerSmall.ok,
+    steerLargeOk: !!steerLarge.ok,
+    steerSmall,
+    steerLarge,
     massGrew: afterEat.mass > 18,
     gulpParticles: eatFx.peak,
     ejectCount: eject.count,
@@ -442,6 +677,9 @@ const checks = [
   ['title Orbivore', desktop.titleOk],
   ['title narrow', desktop.titleNarrowOk],
   ['focus after play', desktop.focusOk],
+  ['no canvas smear (dpr2)', desktop.smearOk],
+  ['steer small mass', desktop.steerSmallOk],
+  ['steer large mass', desktop.steerLargeOk],
   ['mass grew / eating', desktop.massGrew],
   ['gulp particles', desktop.gulpParticles > 0],
   ['keyboard eject', desktop.ejectCount > 0],

@@ -1,3 +1,4 @@
+import { PHYSICS } from '../config';
 import type { InputIntent } from '../sim/world';
 
 export class Controls {
@@ -252,8 +253,15 @@ export class Controls {
       dirX = this.joyX;
       dirY = this.joyY;
     } else if (this.hasPointer) {
-      dirX = worldAimX - playerCx;
-      dirY = worldAimY - playerCy;
+      // Classic feel: speed scales with pointer distance up to a cap.
+      const dx = worldAimX - playerCx;
+      const dy = worldAimY - playerCy;
+      const dist = Math.hypot(dx, dy);
+      const scale = Math.min(1, dist / PHYSICS.pointerSpeedRadius);
+      if (dist > 1e-4) {
+        dirX = (dx / dist) * scale;
+        dirY = (dy / dist) * scale;
+      }
     }
 
     const split = this.splitQueued;
