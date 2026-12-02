@@ -57,11 +57,11 @@ export class Controls {
     this.ejectBtn?.addEventListener('pointerup', this.onEjectBtnUp);
     this.ejectBtn?.addEventListener('pointercancel', this.onEjectBtnUp);
     this.ejectBtn?.addEventListener('pointerleave', this.onEjectBtnUp);
-    for (const b of this.powerBtns) b.addEventListener('pointerdown', this.onPowerBtn);
+    for (const b of this.powerBtns) b.addEventListener('click', this.onPowerBtn);
   }
 
   detach(): void {
-    for (const b of this.powerBtns) b.removeEventListener('pointerdown', this.onPowerBtn);
+    for (const b of this.powerBtns) b.removeEventListener('click', this.onPowerBtn);
     window.removeEventListener('keydown', this.onKeyDown);
     window.removeEventListener('keyup', this.onKeyUp);
     window.removeEventListener('blur', this.onFocusLost);
@@ -109,7 +109,7 @@ export class Controls {
     this.splitTouchId = e.pointerId;
   };
 
-  private onPowerBtn = (e: PointerEvent): void => {
+  private onPowerBtn = (e: MouseEvent): void => {
     if (!this.enabled) return;
     e.preventDefault();
     e.stopPropagation();
@@ -135,7 +135,8 @@ export class Controls {
     if (!this.enabled) return;
     const t = e.target as HTMLElement | null;
     if (t && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.isContentEditable)) return;
-    if (e.code === 'Space') {
+    const onPowerButton = !!t && this.powerBtns.includes(t);
+    if (e.code === 'Space' && !onPowerButton) {
       e.preventDefault();
       this.splitQueued = true;
     }

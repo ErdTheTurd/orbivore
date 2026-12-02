@@ -36,6 +36,7 @@ import {
   isMagnet,
   isShielded,
   rearmRewind,
+  hasHeadstart,
   slotOf,
   takeHeadstart,
   tickPowers,
@@ -281,6 +282,16 @@ export class World {
     if (!owner) return false;
     applyMatchLoadout(owner, loadout, counts);
     return true;
+  }
+
+  /** Host: a Head Start claim that lands after the first spawn tops up the live cells once. */
+  applyLateHeadstart(ownerId: number): void {
+    const owner = this.owners.find((o) => o.id === ownerId);
+    if (!owner || !hasHeadstart(owner)) return;
+    const cells = this.cells.filter((c) => c.ownerId === ownerId);
+    if (!cells.length) return;
+    const floor = takeHeadstart(owner);
+    for (const c of cells) c.mass = Math.max(c.mass, floor);
   }
 
   /**

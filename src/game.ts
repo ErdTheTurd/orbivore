@@ -65,6 +65,8 @@ export class Game {
   private onToast: ((msg: string) => void) | null = null;
   private onLobby: ((info: LobbyInfo | null) => void) | null = null;
   private peakMass = 0;
+  /** Mass on the last tick the player was alive; used for death placement. */
+  private massAtDeath = 0;
   private deathStats: DeathStats | null = null;
   private reducedMotion = false;
   /** Delay the death overlay so the self-swallow FX can finish. */
@@ -194,6 +196,7 @@ export class Game {
     const claim = s.loadoutFor(owner.sid);
     if (!claim) return;
     world.setOwnerLoadout(owner.id, claim.l, claim.n);
+    world.applyLateHeadstart(owner.id);
     this.claimApplied.add(owner.id);
   }
 
@@ -209,6 +212,7 @@ export class Game {
     this.syncSpentCharges();
     this.phase = 'playing';
     this.peakMass = 0;
+    this.massAtDeath = 0;
     this.deathStats = null;
     this.pendingDeath = null;
     this.accum = 0;
@@ -248,6 +252,7 @@ export class Game {
       this.phase = 'lobby';
       this.controls.enabled = false;
       this.peakMass = 0;
+      this.massAtDeath = 0;
       this.deathStats = null;
       this.pendingDeath = null;
       this.accum = 0;
@@ -289,6 +294,7 @@ export class Game {
     }
     this.phase = 'playing';
     this.peakMass = 0;
+    this.massAtDeath = 0;
     this.deathStats = null;
     this.pendingDeath = null;
     this.controls.enabled = true;
@@ -442,7 +448,10 @@ export class Game {
 
   private trackPeak(world: World): void {
     const now = world.playerCentroid();
-    if (now) this.peakMass = Math.max(this.peakMass, now.mass);
+    if (now) {
+      this.peakMass = Math.max(this.peakMass, now.mass);
+      this.massAtDeath = now.mass;
+    }
   }
 
   /**
@@ -471,7 +480,7 @@ export class Game {
     this.syncSpentCharges();
     const me = this.world?.localOwnerId ?? -1;
     const board = this.world?.leaderboard(999) ?? [];
-    const rank = 1 + board.filter((r) => r.ownerId !== me && r.mass > this.peakMass).length;
+    const rank = 1 + board.filter((r) => r.ownerId !== me && r.mass > this.massAtDeath).length;
     this.deathStats = {
       score: Math.floor(this.peakMass),
       kills,
@@ -538,6 +547,7 @@ export class Game {
   private enterPlaying(): void {
     this.phase = 'playing';
     this.peakMass = 0;
+    this.massAtDeath = 0;
     this.deathStats = null;
     this.pendingDeath = null;
     this.accum = 0;

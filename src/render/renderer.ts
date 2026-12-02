@@ -327,11 +327,15 @@ export class Renderer {
     poses.sort((a, b) => a.displayMass - b.displayMass);
     const powersBy = new Map<number, OwnerPowers>();
     for (const o of world.owners) if (o.powers) powersBy.set(o.id, o.powers);
+    const offscreen = (x: number, y: number, rad: number) =>
+      x + rad < left || x - rad > right || y + rad < top || y - rad > bottom;
     for (const p of poses) {
       const r = massToRadius(p.displayMass);
-      if (p.x + r < left || p.x - r > right || p.y + r < top || p.y - r > bottom) continue;
       const pw = powersBy.get(p.cell.ownerId);
-      if (pw && pw.magnet > 0) this.drawMagnetRing(ctx, p.x, p.y, r, pw.magnet);
+      if (pw && pw.magnet > 0 && !offscreen(p.x, p.y, r + MAGNET_RADIUS)) {
+        this.drawMagnetRing(ctx, p.x, p.y, r, pw.magnet);
+      }
+      if (offscreen(p.x, p.y, r)) continue;
       this.jelly.drawCell(
         ctx,
         {

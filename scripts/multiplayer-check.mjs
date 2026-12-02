@@ -1137,6 +1137,7 @@ async function main() {
       bot.x = pc.x;
       bot.y = pc.y;
       const deathX = pc.x;
+      const deathY = pc.y;
       const ready = w.playerOwner().powers.rewindReady;
       w.step(new Map());
       const cells = w.playerCells();
@@ -1148,7 +1149,7 @@ async function main() {
         alive: cells.length > 0 && w.playerOwner().alive,
         rewindReady: p.rewindReady,
         mass: back ? Math.round(back.mass) : 0,
-        near: back ? Math.round(Math.hypot(back.x - deathX, 0)) : -1,
+        near: back ? Math.round(Math.hypot(back.x - deathX, back.y - deathY)) : -1,
       };
     });
     check(

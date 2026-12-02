@@ -31,7 +31,7 @@ export function defaultWallet(): CrumbWallet {
 }
 
 function isPowerId(v: unknown): v is PowerId {
-  return typeof v === 'string' && v in POWER_BY_ID;
+  return typeof v === 'string' && Object.prototype.hasOwnProperty.call(POWER_BY_ID, v);
 }
 
 export function loadWallet(): CrumbWallet {
