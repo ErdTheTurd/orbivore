@@ -13,19 +13,48 @@ import {
   type TeamId,
 } from '../config';
 import { clamp, dist2, len } from '../math';
+import {
+  DASH_SPEED_MUL,
+  MAGNET_PULL,
+  MAGNET_RADIUS,
+  POWER_BY_ID,
+  POWER_SLOT_COUNT,
+  REWIND_MASS_KEEP,
+  REWIND_MASS_MAX,
+  REWIND_MASS_MIN,
+  type PowerId,
+} from '../shop/catalog';
+import {
+  applyMatchLoadout,
+  canActivate,
+  clearPowerTimers,
+  clonePowers,
+  ensurePowers,
+  gulpMul,
+  isDashing,
+  isGhost,
+  isMagnet,
+  isShielded,
+  rearmRewind,
+  hasHeadstart,
+  slotOf,
+  takeHeadstart,
+  tickPowers,
+} from '../shop/runtime';
 import { randomBotName, randomPersonality, sanitizePlayerName } from './names';
 import { Rng } from './rng';
-import type {
-  BeaconState,
-  BotPersonality,
-  CellState,
-  EjectileState,
-  FoodState,
-  HotspotState,
-  OwnerState,
-  SimEvent,
-  VirusState,
-  WorldSnapshot,
+import {
+  defaultOwnerPowers,
+  type BeaconState,
+  type BotPersonality,
+  type CellState,
+  type EjectileState,
+  type FoodState,
+  type HotspotState,
+  type OwnerState,
+  type SimEvent,
+  type VirusState,
+  type WorldSnapshot,
 } from './types';
 
 export interface InputIntent {
@@ -34,6 +63,9 @@ export interface InputIntent {
   dirY: number;
   split: boolean;
   eject: boolean;
+  /** One-shot: fire loadout slot 1 / slot 2. */
+  power0?: boolean;
+  power1?: boolean;
 }
 
 export const IDLE_INTENT: InputIntent = Object.freeze({
@@ -41,7 +73,12 @@ export const IDLE_INTENT: InputIntent = Object.freeze({
   dirY: 0,
   split: false,
   eject: false,
+  power0: false,
+  power1: false,
 });
+
+/** Powers bots may roll at spawn (Head Start would fight their mass rolls). */
+const BOT_POWER_POOL: readonly PowerId[] = ['dash', 'magnet', 'shield', 'ghost', 'gulp', 'rewind'];
 
 const FOOD_MARGIN = 60;
 /** Coarse bin size for balanced pellet respawns. */
@@ -79,6 +116,10 @@ export class World {
   botTarget: number = PHYSICS.botCount;
   /** Free-for-all or Red/Blue teams. */
   mode: GameMode = 'ffa';
+  /** Pellet ids the magnet moved since the host last broadcast (cleared by the session). */
+  movedFood = new Set<number>();
+  /** Only hosts need movedFood; solo worlds skip the bookkeeping. */
+  trackMovedFood = false;
 
   private playerOwnerId = 0;
 
@@ -89,10 +130,15 @@ export class World {
     this.height = WORLD.height;
   }
 
-  static createFresh(playerName: string, seed?: number, mode: GameMode = 'ffa'): World {
+  static createFresh(
+    playerName: string,
+    seed?: number,
+    mode: GameMode = 'ffa',
+    loadout?: { l: readonly (string | null)[]; n?: readonly number[] },
+  ): World {
     const w = new World(seed);
     w.mode = mode;
-    w.bootstrap(playerName);
+    w.bootstrap(playerName, loadout);
     return w;
   }
 
@@ -108,13 +154,14 @@ export class World {
     return this.nextId++;
   }
 
-  private bootstrap(playerName: string): void {
+  private bootstrap(playerName: string, loadout?: { l: readonly (string | null)[]; n?: readonly number[] }): void {
     this.bootstrapArena();
 
     const player = this.createOwner(sanitizePlayerName(playerName), true, null);
     this.playerOwnerId = player.id;
+    if (loadout) applyMatchLoadout(player, loadout.l, loadout.n);
     const spawn = this.pickSpawnPoint();
-    this.spawnOwnerCell(player, spawn.x, spawn.y, PLAYER.startMass, true);
+    this.spawnOwnerCell(player, spawn.x, spawn.y, takeHeadstart(player), true);
     // Generous starter bloom so the first seconds feel juicy
     for (let i = 0; i < 70; i++) {
       const a = this.rng.range(0, Math.PI * 2);
@@ -223,9 +270,73 @@ export class World {
       kills: 0,
       timeAlive: 0,
       team,
+      powers: defaultOwnerPowers(),
     };
     this.owners.push(owner);
     return owner;
+  }
+
+  /** Host: replace an owner's match loadout (ids validated, charges capped). */
+  setOwnerLoadout(ownerId: number, loadout: readonly (string | null)[], counts?: readonly number[]): boolean {
+    const owner = this.owners.find((o) => o.id === ownerId);
+    if (!owner) return false;
+    applyMatchLoadout(owner, loadout, counts);
+    return true;
+  }
+
+  /** Host: a Head Start claim that lands after the first spawn tops up the live cells once. */
+  applyLateHeadstart(ownerId: number): void {
+    const owner = this.owners.find((o) => o.id === ownerId);
+    if (!owner || !hasHeadstart(owner)) return;
+    const cells = this.cells.filter((c) => c.ownerId === ownerId);
+    if (!cells.length) return;
+    const floor = takeHeadstart(owner);
+    for (const c of cells) c.mass = Math.max(c.mass, floor);
+  }
+
+  /**
+   * Host-authoritative activation of a loadout slot. Validates the slot, charges, cooldown
+   * and that the owner is alive; passive (Head Start) and on-death (Rewind) slots never fire here.
+   */
+  activatePower(ownerId: number, slot: number): boolean {
+    const owner = this.owners.find((o) => o.id === ownerId);
+    if (!owner) return false;
+    const p = ensurePowers(owner);
+    if (!canActivate(p, slot)) return false;
+    const cells = this.cells.filter((c) => c.ownerId === ownerId);
+    if (!cells.length) return false;
+    const id = p.loadout[slot] as PowerId;
+    const def = POWER_BY_ID[id];
+    if (id === 'dash' || id === 'magnet' || id === 'shield' || id === 'ghost' || id === 'gulp') {
+      p[id] = def.duration;
+    }
+    p.charges[slot] = p.charges[slot]! - 1;
+    p.cooldown[slot] = def.cooldown;
+    let mx = 0;
+    let my = 0;
+    let m = 0;
+    for (const c of cells) {
+      mx += c.x * c.mass;
+      my += c.y * c.mass;
+      m += c.mass;
+    }
+    this.events.push({ type: 'power', ownerId, power: id, x: mx / m, y: my / m });
+    return true;
+  }
+
+  /** Bots roll 0–2 free powers with a charge or two each. */
+  private equipBotPowers(owner: OwnerState): void {
+    const roll = this.rng.next();
+    const count = roll < 0.35 ? 0 : roll < 0.8 ? 1 : 2;
+    const ids: (PowerId | null)[] = [null, null];
+    const counts = [0, 0];
+    for (let i = 0; i < count; i++) {
+      let id = BOT_POWER_POOL[this.rng.int(0, BOT_POWER_POOL.length - 1)]!;
+      if (ids.includes(id)) id = BOT_POWER_POOL[(BOT_POWER_POOL.indexOf(id) + 1) % BOT_POWER_POOL.length]!;
+      ids[i] = id;
+      counts[i] = this.rng.int(1, 2);
+    }
+    applyMatchLoadout(owner, ids, counts);
   }
 
   /** Fewest humans first (for players), else fewest total owners on that team. */
@@ -398,6 +509,7 @@ export class World {
     const personality = forcePersonality ?? randomPersonality(this.rng);
     const name = randomBotName(this.rng);
     const owner = this.createOwner(name, false, personality);
+    this.equipBotPowers(owner);
     let mass = massOverride;
     if (mass == null) {
       // Mostly grazers early; apex is rare and far away
@@ -494,8 +606,11 @@ export class World {
     owner.timeAlive = 0;
     // Clear leftover cells just in case
     this.cells = this.cells.filter((c) => c.ownerId !== owner.id);
+    const p = ensurePowers(owner);
+    clearPowerTimers(p);
+    rearmRewind(owner);
     const spot = this.pickSpawnPoint();
-    this.spawnOwnerCell(owner, spot.x, spot.y, PLAYER.startMass, true);
+    this.spawnOwnerCell(owner, spot.x, spot.y, takeHeadstart(owner), true);
   }
 
   /** Advance one fixed tick. Each human owner steers with its own intent (missing = idle). */
@@ -533,8 +648,10 @@ export class World {
         o.score = Math.max(o.score, mass);
       }
     }
+    tickPowers(this.owners, TICK_DT);
 
     this.driftHotspots();
+    this.applyMagnet();
     this.applyMovement(intents);
     this.integrate();
     this.handleFood();
@@ -586,9 +703,11 @@ export class World {
       const pCells = this.cells.filter((c) => c.ownerId === owner.id);
       if (!pCells.length) continue;
       const intent = intents.get(owner.id) ?? IDLE_INTENT;
+      if (intent.power0) this.activatePower(owner.id, 0);
+      if (intent.power1) this.activatePower(owner.id, 1);
       if (intent.split) this.splitOwner(owner.id, intent.dirX, intent.dirY);
       if (intent.eject) this.ejectOwner(owner.id, intent.dirX, intent.dirY);
-      this.steerCells(pCells, intent.dirX, intent.dirY);
+      this.steerCells(pCells, intent.dirX, intent.dirY, isDashing(owner) ? DASH_SPEED_MUL : 1);
     }
 
     // Bots
@@ -599,13 +718,16 @@ export class World {
       ownersDone.add(c.ownerId);
       const group = this.cells.filter((x) => x.ownerId === c.ownerId);
       const ai = this.botIntent(c.ownerId, group);
+      if (ai.power0) this.activatePower(c.ownerId, 0);
+      if (ai.power1) this.activatePower(c.ownerId, 1);
       if (ai.split) this.splitOwner(c.ownerId, ai.dirX, ai.dirY);
       if (ai.eject) this.ejectOwner(c.ownerId, ai.dirX, ai.dirY);
-      this.steerCells(group, ai.dirX, ai.dirY);
+      const botOwner = this.owners.find((o) => o.id === c.ownerId);
+      this.steerCells(group, ai.dirX, ai.dirY, isDashing(botOwner) ? DASH_SPEED_MUL : 1);
     }
   }
 
-  private steerCells(cells: CellState[], dirX: number, dirY: number): void {
+  private steerCells(cells: CellState[], dirX: number, dirY: number, speedMul = 1): void {
     const mag = Math.hypot(dirX, dirY);
     // dir is already 0–1 magnitude (joystick or distance-scaled mouse).
     // Tiny dead zone kills 1px finger / mouse jitter without adding lag.
@@ -614,7 +736,7 @@ export class World {
     const ny = mag > 1e-4 ? dirY / mag : 0;
     const k = Math.min(1, PHYSICS.friction * TICK_DT);
     for (const c of cells) {
-      const spd = speedForMass(c.mass) * speedScale;
+      const spd = speedForMass(c.mass) * speedScale * speedMul;
       c.vx += (nx * spd - c.vx) * k;
       c.vy += (ny * spd - c.vy) * k;
     }
@@ -664,21 +786,67 @@ export class World {
     }
   }
 
+  private ownerIndex(): Map<number, OwnerState> {
+    const m = new Map<number, OwnerState>();
+    for (const o of this.owners) m.set(o.id, o);
+    return m;
+  }
+
+  /** Magnet owners tug nearby pellets toward their centroid; moved ids are streamed to clients. */
+  private applyMagnet(): void {
+    for (const owner of this.owners) {
+      if (!isMagnet(owner)) continue;
+      let cx = 0;
+      let cy = 0;
+      let m = 0;
+      let spread = 0;
+      for (const c of this.cells) {
+        if (c.ownerId !== owner.id) continue;
+        cx += c.x * c.mass;
+        cy += c.y * c.mass;
+        m += c.mass;
+      }
+      if (m <= 0) continue;
+      cx /= m;
+      cy /= m;
+      for (const c of this.cells) {
+        if (c.ownerId === owner.id) spread = Math.max(spread, Math.hypot(c.x - cx, c.y - cy) + massToRadius(c.mass));
+      }
+      const reach = MAGNET_RADIUS + spread;
+      const reach2 = reach * reach;
+      for (const f of this.food) {
+        const dx = cx - f.x;
+        const dy = cy - f.y;
+        const d2 = dx * dx + dy * dy;
+        if (d2 > reach2 || d2 < 1) continue;
+        const d = Math.sqrt(d2);
+        // Stronger near the rim of the cell so pellets visibly sweep in.
+        const step = Math.min(d, MAGNET_PULL * TICK_DT * (0.45 + 0.55 * (1 - d / reach)));
+        f.x += (dx / d) * step;
+        f.y += (dy / d) * step;
+        if (this.trackMovedFood) this.movedFood.add(f.id);
+      }
+    }
+  }
+
   private handleFood(): void {
+    const owners = this.ownerIndex();
     for (const c of this.cells) {
       const r = massToRadius(c.mass);
+      const mul = gulpMul(owners.get(c.ownerId));
       for (const f of this.food) {
         if (!f.alive) continue;
         const fr = massToRadius(f.mass) * 0.6;
         if (dist2(c.x, c.y, f.x, f.y) <= (r - fr * 0.2) * (r - fr * 0.2)) {
           f.alive = false;
-          c.mass += f.mass;
+          const gained = f.mass * mul;
+          c.mass += gained;
           // Undershoot display mass briefly so the ease-up reads as a gulp
           c.displayMass = Math.min(c.displayMass, c.mass * 0.92);
           this.events.push({
             type: 'eatFood',
             eaterId: c.id,
-            massGained: f.mass,
+            massGained: gained,
             x: f.x,
             y: f.y,
             eaterX: c.x,
@@ -719,19 +887,22 @@ export class World {
       }
     }
 
+    const owners = this.ownerIndex();
     for (const c of this.cells) {
       const r = massToRadius(c.mass);
+      const mul = gulpMul(owners.get(c.ownerId));
       for (const e of this.ejectiles) {
         if (!e.alive) continue;
         const er = massToRadius(e.mass);
         if (dist2(c.x, c.y, e.x, e.y) <= (r - er * 0.15) * (r - er * 0.15)) {
           e.alive = false;
-          c.mass += e.mass;
+          const gained = e.mass * mul;
+          c.mass += gained;
           c.displayMass = Math.min(c.displayMass, c.mass * 0.92);
           this.events.push({
             type: 'eatFood',
             eaterId: c.id,
-            massGained: e.mass,
+            massGained: gained,
             x: e.x,
             y: e.y,
             eaterX: c.x,
@@ -752,10 +923,12 @@ export class World {
     const additions: CellState[] = [];
     const projected = new Map<number, number>();
     for (const c of this.cells) projected.set(c.ownerId, (projected.get(c.ownerId) ?? 0) + 1);
+    const owners = this.ownerIndex();
 
     for (const cell of this.cells) {
       if (popped.has(cell.id)) continue;
       if (cell.mass < VIRUS.popMinMass) continue;
+      if (isGhost(owners.get(cell.ownerId))) continue;
       const cr = massToRadius(cell.mass);
       for (const virus of this.viruses) {
         if (dist2(cell.x, cell.y, virus.x, virus.y) > (cr * 0.55 + vr * 0.75) ** 2) continue;
@@ -821,6 +994,8 @@ export class World {
     // Sort big-first so larger cells get priority
     const order = this.cells.slice().sort((a, b) => b.mass - a.mass);
     const eaten = new Set<number>();
+    const owners = this.ownerIndex();
+    const rewinds: { owner: OwnerState; x: number; y: number; mass: number }[] = [];
 
     for (const eater of order) {
       if (eaten.has(eater.id)) continue;
@@ -831,6 +1006,7 @@ export class World {
         if (prey.ownerId === eater.ownerId) continue;
         if (this.sameTeam(eater.ownerId, prey.ownerId)) continue;
         if ((eater.spawnProtect ?? 0) > 0 || (prey.spawnProtect ?? 0) > 0) continue;
+        if (isShielded(owners.get(prey.ownerId))) continue;
         if (eater.mass < prey.mass * PHYSICS.eatRatio) continue;
         const pr = massToRadius(prey.mass);
         const d = Math.hypot(eater.x - prey.x, eater.y - prey.y);
@@ -858,8 +1034,24 @@ export class World {
           if (eaterOwner) eaterOwner.kills += 1;
           // If prey owner lost all cells
           if (preyOwner && !this.cells.some((c) => c.ownerId === preyOwner.id && !eaten.has(c.id) && c.id !== prey.id)) {
-            preyOwner.alive = false;
-            this.events.push({ type: 'death', ownerId: preyOwner.id, x: prey.x, y: prey.y, mass: prey.mass });
+            const p = preyOwner.powers;
+            const slot = slotOf(p, 'rewind');
+            if (p && p.rewindReady && slot >= 0) {
+              p.rewindReady = false;
+              p.charges[slot] = p.charges[slot]! - 1;
+              p.deathX = prey.x;
+              p.deathY = prey.y;
+              p.deathMass = Math.max(preyOwner.score, prey.mass);
+              rewinds.push({
+                owner: preyOwner,
+                x: prey.x,
+                y: prey.y,
+                mass: clamp(p.deathMass * REWIND_MASS_KEEP, REWIND_MASS_MIN, REWIND_MASS_MAX),
+              });
+            } else {
+              preyOwner.alive = false;
+              this.events.push({ type: 'death', ownerId: preyOwner.id, x: prey.x, y: prey.y, mass: prey.mass });
+            }
           }
         }
       }
@@ -867,6 +1059,13 @@ export class World {
 
     if (eaten.size) {
       this.cells = this.cells.filter((c) => !eaten.has(c.id));
+    }
+    for (const r of rewinds) {
+      const pad = massToRadius(r.mass) + WORLD.borderPadding;
+      const x = clamp(r.x, pad, this.width - pad);
+      const y = clamp(r.y, pad, this.height - pad);
+      this.spawnOwnerCell(r.owner, x, y, r.mass, true);
+      this.events.push({ type: 'power', ownerId: r.owner.id, power: 'rewind', x, y });
     }
   }
 
@@ -974,6 +1173,7 @@ export class World {
         dead.score = 0;
         dead.kills = 0;
         dead.timeAlive = 0;
+        this.equipBotPowers(dead);
         const roll = this.rng.next();
         const mass =
           roll < 0.58
@@ -1141,6 +1341,7 @@ export class World {
     let leaderX = 0;
     let leaderY = 0;
     let leaderW = 0;
+    let nearestThreatGap = Infinity;
 
     const sense =
       (personality === 'hunter' ? 1100 : 900) + Math.sqrt(mass) * 48 * Math.max(1, huntLeaderBoost);
@@ -1156,6 +1357,8 @@ export class World {
         threatX += (cx - other.x) * w;
         threatY += (cy - other.y) * w;
         threatW += w;
+        const gap = d - massToRadius(other.mass);
+        if (gap < nearestThreatGap) nearestThreatGap = gap;
       } else if (mass > other.mass * huntNeed) {
         let w = (mass / Math.max(other.mass, 1)) / d;
         if (other.isPlayer) w *= 1.35 * huntLeaderBoost;
@@ -1284,13 +1487,17 @@ export class World {
       if (!flee && !early && mass > 55 && this.rng.chance(0.008)) eject = true;
     }
 
-    // Big cells steer clear of ink burs
+    // Big cells steer clear of ink burs (ghosts slip straight through)
+    let burNear = false;
     if (mass >= VIRUS.popMinMass * 0.9) {
       const vr = massToRadius(VIRUS.mass);
+      const ghost = isGhost(owner);
       for (const virus of this.viruses) {
         const d2 = dist2(cx, cy, virus.x, virus.y);
         const avoidR = 280 + vr;
         if (d2 < avoidR * avoidR) {
+          burNear = true;
+          if (ghost) continue;
           const d = Math.sqrt(d2) || 1;
           dirX += ((cx - virus.x) / d) * 2.2;
           dirY += ((cy - virus.y) / d) * 2.2;
@@ -1304,8 +1511,37 @@ export class World {
     if (cx > this.width - wall) dirX -= (cx - (this.width - wall)) * 0.02;
     if (cy > this.height - wall) dirY -= (cy - (this.height - wall)) * 0.02;
 
+    const powerSlot = this.botPowerChoice(owner, {
+      flee,
+      threatClose: nearestThreatGap < massToRadius(mass) * 2.2 + 60,
+      burNear,
+      farming: !flee && foodW > 0,
+      hunting: canSplitAttack,
+    });
+
     const l = len({ x: dirX, y: dirY }) || 1;
-    return { dirX: dirX / l, dirY: dirY / l, split, eject };
+    return { dirX: dirX / l, dirY: dirY / l, split, eject, power0: powerSlot === 0, power1: powerSlot === 1 };
+  }
+
+  /** Occasional, situational activations so bots feel like they shop too. Returns slot or -1. */
+  private botPowerChoice(
+    owner: OwnerState | undefined,
+    s: { flee: boolean; threatClose: boolean; burNear: boolean; farming: boolean; hunting: boolean },
+  ): number {
+    const p = owner?.powers;
+    if (!p) return -1;
+    for (let slot = 0; slot < POWER_SLOT_COUNT; slot++) {
+      if (!canActivate(p, slot)) continue;
+      const id = p.loadout[slot];
+      let chance = 0;
+      if (id === 'ghost' && s.burNear) chance = 0.06;
+      else if (id === 'shield' && s.flee && s.threatClose) chance = 0.05;
+      else if (id === 'dash' && s.flee) chance = s.threatClose ? 0.05 : 0.012;
+      else if (id === 'dash' && s.hunting) chance = 0.008;
+      else if ((id === 'magnet' || id === 'gulp') && s.farming) chance = 0.0025;
+      if (chance > 0 && this.rng.chance(chance)) return slot;
+    }
+    return -1;
   }
 
   leaderboard(limit = 10): { ownerId: number; name: string; mass: number; isPlayer: boolean; team: TeamId | null }[] {
@@ -1353,7 +1589,7 @@ export class World {
       ejectiles: this.ejectiles.map((e) => ({ ...e })),
       viruses: this.viruses.map((v) => ({ ...v })),
       hotspots: this.hotspots.map((h) => ({ ...h })),
-      owners: this.owners.map((o) => ({ ...o })),
+      owners: this.owners.map((o) => ({ ...o, powers: o.powers ? clonePowers(o.powers) : undefined })),
       foodDebt: this.foodDebt,
       width: this.width,
       height: this.height,
@@ -1370,7 +1606,7 @@ export class World {
     w.ejectiles = snap.ejectiles.map((e) => ({ ...e }));
     w.viruses = (snap.viruses ?? []).map((v) => ({ ...v }));
     w.hotspots = (snap.hotspots ?? []).map((h) => ({ ...h }));
-    w.owners = snap.owners.map((o) => ({ ...o }));
+    w.owners = snap.owners.map((o) => ({ ...o, powers: o.powers ? clonePowers(o.powers) : defaultOwnerPowers() }));
     w.foodDebt = snap.foodDebt;
     w.width = snap.width;
     w.height = snap.height;

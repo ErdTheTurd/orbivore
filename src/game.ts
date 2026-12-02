@@ -1,11 +1,13 @@
 import { Sfx } from './audio/sfx';
-import { TICK_DT, TICK_HZ, WORLD, type GameMode, type TeamId } from './config';
+import { PAPER, TICK_DT, TICK_HZ, WORLD, type GameMode, type TeamId } from './config';
 import { Controls } from './input/controls';
 import { botTargetFor, LOBBY_REBROADCAST_MS, NET, ROOM_CAPACITY } from './net/config';
 import { EVENT_KIND, type EventTuple, type LobbyMsg } from './net/protocol';
-import { OnlineSession } from './net/session';
+import { OnlineSession, type LoadoutClaim } from './net/session';
 import { Renderer } from './render/renderer';
-import type { SimEvent } from './sim/types';
+import { POWER_SLOT_COUNT, type PowerId } from './shop/catalog';
+import { isPowerId, MATCH_CHARGE_CAP, powerFromCode } from './shop/runtime';
+import type { OwnerPowers, OwnerState, SimEvent } from './sim/types';
 import { IDLE_INTENT, massToRadius, World, type InputIntent } from './sim/world';
 
 export type GamePhase = 'menu' | 'lobby' | 'playing' | 'dead';
@@ -15,7 +17,19 @@ export interface DeathStats {
   kills: number;
   timeAlive: number;
   peakMass: number;
+  /** 1-based placement among living owners at the moment of death. */
+  rank: number;
 }
+
+const POWER_FX_COLOR: Record<PowerId, string> = {
+  dash: PAPER.vermilion,
+  magnet: PAPER.cornflower,
+  shield: PAPER.teal,
+  headstart: PAPER.ochre,
+  ghost: PAPER.inkSoft,
+  gulp: PAPER.ochre,
+  rewind: PAPER.cornflower,
+};
 
 export interface RoomInfo {
   room: number;
@@ -51,6 +65,8 @@ export class Game {
   private onToast: ((msg: string) => void) | null = null;
   private onLobby: ((info: LobbyInfo | null) => void) | null = null;
   private peakMass = 0;
+  /** Mass on the last tick the player was alive; used for death placement. */
+  private massAtDeath = 0;
   private deathStats: DeathStats | null = null;
   private reducedMotion = false;
   /** Delay the death overlay so the self-swallow FX can finish. */
@@ -64,6 +80,14 @@ export class Game {
   private lastLobbyBroadcastAt = 0;
   /** Menu selection: Individual (ffa) or Team. */
   mode: GameMode = 'ffa';
+
+  /** Supplies the wallet's match loadout (ids + charges per slot) when a match begins. */
+  private loadoutSource: (() => LoadoutClaim) | null = null;
+  private onPowerSpent: ((id: PowerId) => void) | null = null;
+  /** Charges the local owner still holds per slot, so host-side spends map to wallet spends. */
+  private chargeTrack: LoadoutClaim | null = null;
+  /** Host: owner ids whose claimed loadout was already applied in this world. */
+  private claimApplied = new Set<number>();
 
   constructor(canvas: HTMLCanvasElement) {
     this.renderer = new Renderer(canvas);
@@ -123,6 +147,59 @@ export class Game {
     this.onLobby = fn;
   }
 
+  setLoadoutSource(fn: () => LoadoutClaim): void {
+    this.loadoutSource = fn;
+  }
+
+  /** Fires once per charge the authoritative sim spends for the local player. */
+  setPowerSpentCallback(fn: (id: PowerId) => void): void {
+    this.onPowerSpent = fn;
+  }
+
+  /** Queue a loadout slot for the next sampled intent (keys 1/2 and HUD buttons do the same). */
+  activatePower(slot: number): void {
+    this.controls.queuePower(slot);
+  }
+
+  /** Local owner's power state from the authoritative (or mirrored) world. */
+  localPowers(): OwnerPowers | null {
+    return this.world?.playerOwner()?.powers ?? null;
+  }
+
+  private claimLoadout(): LoadoutClaim {
+    const c = this.loadoutSource?.() ?? { l: [null, null], n: [0, 0] };
+    const claim: LoadoutClaim = { l: c.l.slice(0, POWER_SLOT_COUNT), n: c.n.slice(0, POWER_SLOT_COUNT) };
+    this.chargeTrack = { l: claim.l.slice(), n: claim.n.map((v) => Math.min(v, MATCH_CHARGE_CAP)) };
+    return claim;
+  }
+
+  /** Reports wallet spends whenever the authoritative charge count for a tracked slot drops. */
+  private syncSpentCharges(): void {
+    const track = this.chargeTrack;
+    const p = this.localPowers();
+    if (!track || !p) return;
+    for (let i = 0; i < POWER_SLOT_COUNT; i++) {
+      const id = track.l[i];
+      if (!id || p.loadout[i] !== id) continue;
+      const now = p.charges[i] ?? 0;
+      const before = track.n[i] ?? 0;
+      if (now >= before) continue;
+      track.n[i] = now;
+      if (isPowerId(id)) for (let k = 0; k < before - now; k++) this.onPowerSpent?.(id);
+    }
+  }
+
+  /** Host: apply a human's claimed loadout once per world. */
+  private applyClaimOnce(world: World, owner: OwnerState): void {
+    const s = this.session;
+    if (!s || !owner.sid || this.claimApplied.has(owner.id)) return;
+    const claim = s.loadoutFor(owner.sid);
+    if (!claim) return;
+    world.setOwnerLoadout(owner.id, claim.l, claim.n);
+    world.applyLateHeadstart(owner.id);
+    this.claimApplied.add(owner.id);
+  }
+
   setReducedMotion(v: boolean): void {
     this.reducedMotion = v;
     this.renderer.setReducedMotion(v);
@@ -130,9 +207,12 @@ export class Game {
 
   start(name: string): void {
     this.dropSession();
-    this.world = World.createFresh(name, undefined, this.mode);
+    this.world = World.createFresh(name, undefined, this.mode, this.claimLoadout());
+    // Head Start is spent at spawn, before the first tick.
+    this.syncSpentCharges();
     this.phase = 'playing';
     this.peakMass = 0;
+    this.massAtDeath = 0;
     this.deathStats = null;
     this.pendingDeath = null;
     this.accum = 0;
@@ -156,8 +236,11 @@ export class Game {
     });
     session.mode = this.mode;
     this.session = session;
+    const claim = this.claimLoadout();
+    session.sendLoadout(claim.l, claim.n);
     try {
       await session.join(name, this.mode);
+      session.sendLoadout(claim.l, claim.n);
       await this.waitForRoom(session);
     } catch (err) {
       this.dropSession();
@@ -169,6 +252,7 @@ export class Game {
       this.phase = 'lobby';
       this.controls.enabled = false;
       this.peakMass = 0;
+      this.massAtDeath = 0;
       this.deathStats = null;
       this.pendingDeath = null;
       this.accum = 0;
@@ -210,6 +294,7 @@ export class Game {
     }
     this.phase = 'playing';
     this.peakMass = 0;
+    this.massAtDeath = 0;
     this.deathStats = null;
     this.pendingDeath = null;
     this.controls.enabled = true;
@@ -291,6 +376,7 @@ export class Game {
         }
       }
       this.flushDeath();
+      this.syncSpentCharges();
       // Sub-tick pose for rendering (interpolation between fixed steps)
       const alpha = this.reducedMotion ? 1 : Math.min(1, Math.max(0, this.accum / TICK_DT));
       this.renderer.setAlpha(alpha);
@@ -362,7 +448,10 @@ export class Game {
 
   private trackPeak(world: World): void {
     const now = world.playerCentroid();
-    if (now) this.peakMass = Math.max(this.peakMass, now.mass);
+    if (now) {
+      this.peakMass = Math.max(this.peakMass, now.mass);
+      this.massAtDeath = now.mass;
+    }
   }
 
   /**
@@ -387,11 +476,17 @@ export class Game {
   private endRound(kills: number, timeAlive: number): void {
     this.phase = 'dead';
     this.controls.enabled = false;
+    // A Rewind spent on the killing blow must reach the wallet before the death screen reads it.
+    this.syncSpentCharges();
+    const me = this.world?.localOwnerId ?? -1;
+    const board = this.world?.leaderboard(999) ?? [];
+    const rank = 1 + board.filter((r) => r.ownerId !== me && r.mass > this.massAtDeath).length;
     this.deathStats = {
       score: Math.floor(this.peakMass),
       kills,
       timeAlive,
       peakMass: this.peakMass,
+      rank,
     };
     this.onDeath?.(this.deathStats);
   }
@@ -452,12 +547,17 @@ export class Game {
   private enterPlaying(): void {
     this.phase = 'playing';
     this.peakMass = 0;
+    this.massAtDeath = 0;
     this.deathStats = null;
     this.pendingDeath = null;
     this.accum = 0;
     this.controls.enabled = true;
     this.renderer.setTeamMode((this.world?.mode ?? this.mode) === 'teams');
     this.onLobby?.(null);
+    // Re-announce the loadout in case the host missed the join-time claim.
+    const s = this.session;
+    const mine = s?.loadoutFor(s.sid);
+    if (s && mine && !s.isHost) s.sendLoadout(mine.l, mine.n);
     const pc = this.world?.playerCentroid();
     if (pc) {
       this.renderer.camera.snap(pc.x, pc.y, pc.mass, this.renderer.width, this.renderer.height);
@@ -504,6 +604,11 @@ export class Game {
       const world = mirror.hasSnapshot() ? mirror.buildHostWorld() : World.createArena(undefined, s.mode);
       this.world = world;
       world.mode = s.mode;
+      world.trackMovedFood = true;
+      // Inherited owners keep the power state the old host streamed.
+      this.claimApplied = new Set(
+        world.owners.filter((o) => o.powers && (o.powers.loadout[0] || o.powers.loadout[1])).map((o) => o.id),
+      );
       s.matchPhase = 'playing';
       this.reconcileHumans();
       s.requestFullSync();
@@ -542,6 +647,7 @@ export class Game {
         const seat = s.lobbyTeams.get(meta.sid);
         if (seat != null) world.assignTeam(owner.id, seat);
       }
+      this.applyClaimOnce(world, owner);
       world.respawnOwner(owner.id);
       changed = true;
     }
@@ -562,14 +668,17 @@ export class Game {
     if (!s?.isHost) return;
     if (s.mode === 'teams') s.rebalanceLobbyTeams();
     const world = World.createArena(undefined, s.mode);
+    world.trackMovedFood = true;
     this.world = world;
     this.hosting = true;
     this.hostTicks = 0;
     this.accum = 0;
+    this.claimApplied = new Set();
     for (const meta of s.presence().values()) {
       const owner = world.addHuman(meta.name, meta.sid);
       const seat = s.lobbyTeams.get(meta.sid);
       if (seat != null) world.assignTeam(owner.id, seat);
+      this.applyClaimOnce(world, owner);
       world.respawnOwner(owner.id);
     }
     const self = world.owners.find((o) => o.sid === s.sid);
@@ -638,6 +747,10 @@ export class Game {
   }
 
   private tickHost(s: OnlineSession, world: World, dt: number): void {
+    for (const sid of s.drainLoadouts()) {
+      const owner = world.owners.find((o) => o.sid === sid);
+      if (owner) this.applyClaimOnce(world, owner);
+    }
     this.accum += dt;
     let steps = 0;
     while (this.accum >= TICK_DT && steps < TICK_HZ / 20) {
@@ -658,6 +771,7 @@ export class Game {
       }
     }
     this.flushDeath();
+    this.syncSpentCharges();
     const alpha = this.reducedMotion ? 1 : Math.min(1, Math.max(0, this.accum / TICK_DT));
     this.renderer.setAlpha(alpha);
     this.renderer.update(world, dt);
@@ -722,6 +836,7 @@ export class Game {
       return;
     }
     this.world = display;
+    this.syncSpentCharges();
     this.renderer.setTeamMode(display.mode === 'teams');
     this.trackPeak(display);
     this.renderer.setAlpha(1);
@@ -766,8 +881,19 @@ export class Game {
         } else {
           this.renderer.particles.spawnCrumbs(x, y, '#555555', 4, 120);
         }
+      } else if (kind === EVENT_KIND.power) {
+        const id = powerFromCode(tup[4] ?? 0);
+        if (id) this.powerFx(ownerId, id, x, y, mine);
+        if (id === 'rewind' && mine) this.onToast?.('Rewind!');
       }
     }
+  }
+
+  private powerFx(ownerId: number, id: PowerId, x: number, y: number, mine: boolean): void {
+    if (mine) this.sfx.power();
+    const cells = this.world?.cells.filter((c) => c.ownerId === ownerId) ?? [];
+    for (const c of cells) this.renderer.jelly.impulse(c.id, id === 'dash' ? 0.5 : 0.3);
+    if (!this.reducedMotion) this.renderer.particles.spawnCrumbs(x, y, POWER_FX_COLOR[id], mine ? 9 : 5, 150);
   }
 
   private handleEvents(events: SimEvent[]): void {
@@ -835,6 +961,10 @@ export class Game {
           break;
         case 'ejectDenied':
           if (e.ownerId === local) this.onToast?.('Need more mass to eject');
+          break;
+        case 'power':
+          if (isPowerId(e.power)) this.powerFx(e.ownerId, e.power, e.x, e.y, e.ownerId === local);
+          if (e.power === 'rewind' && e.ownerId === local) this.onToast?.('Rewind!');
           break;
         case 'death':
           if (world?.playerOwner()?.id === e.ownerId) {

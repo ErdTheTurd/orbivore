@@ -753,6 +753,544 @@ canvas#game {
   pointer-events: none;
 }
 
+/* ---------- Power shop ---------- */
+:root {
+  --teal: #3c9a8a;
+}
+
+.crumb-ico {
+  width: 20px;
+  height: 20px;
+  flex: none;
+  overflow: visible;
+}
+
+.crumb-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 3px 12px 2px 8px;
+  border: 2px solid var(--ink);
+  border-radius: var(--blob-b);
+  background: var(--ochre-tint);
+  font-weight: 800;
+  font-size: 17px;
+  font-variant-numeric: tabular-nums;
+  color: var(--ink);
+}
+
+.menu-shop-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 0 0 14px;
+}
+
+.menu-loadout {
+  display: inline-flex;
+  gap: 4px;
+}
+
+.mini-slot {
+  display: inline-grid;
+  place-items: center;
+  width: 30px;
+  height: 30px;
+  border: 2px solid var(--ink);
+  border-radius: 52% 48% 55% 45% / 48% 55% 45% 52%;
+  background: var(--card);
+}
+
+.mini-slot svg {
+  width: 24px;
+  height: 24px;
+}
+
+.mini-slot.empty {
+  border-style: dashed;
+  border-color: var(--ink-soft);
+  background: transparent;
+}
+
+.shop-btn {
+  margin-left: auto;
+  padding-inline: 20px;
+}
+
+/* Menu and shop cards trade places: menu tips away left, shop drops in from the right. */
+#menuScreen .screen-card,
+.shop-card {
+  transition: transform 0.36s cubic-bezier(0.34, 1.35, 0.64, 1);
+}
+
+#menuScreen[hidden] .screen-card {
+  transform: translateX(-46px) rotate(-3deg) scale(0.97);
+}
+
+.shop-card {
+  width: min(500px, 100%);
+  padding: 20px 20px 18px;
+  transform: rotate(0.5deg);
+}
+
+.shop-screen[hidden] .shop-card {
+  transform: translateX(56px) rotate(3.5deg) scale(0.96);
+}
+
+.shop-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.shop-title {
+  display: inline-block;
+  margin: 0;
+  font-weight: 800;
+  font-size: clamp(26px, 6vw, 32px);
+  line-height: 1.1;
+  padding-bottom: 7px;
+  background: var(--underline) no-repeat left bottom / 100% 9px;
+}
+
+.shop-sub {
+  margin: 6px 0 12px;
+  text-align: left;
+  font-size: 15px;
+}
+
+.shop-slots {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
+  margin: 0 0 12px;
+}
+
+.shop-slot {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-height: 48px;
+  padding: 6px 28px 5px 8px;
+  border: 2px solid var(--ink);
+  border-radius: var(--blob-a);
+  background: var(--ochre-tint);
+  text-align: left;
+  font-weight: 800;
+  font-size: 15px;
+}
+
+.shop-slot.is-empty {
+  border-style: dashed;
+  border-color: var(--ink-soft);
+  background: var(--sheet);
+}
+
+.shop-slot kbd,
+.power-slot .p-key {
+  display: inline-grid;
+  place-items: center;
+  min-width: 20px;
+  height: 20px;
+  padding: 0 4px;
+  border: 2px solid var(--ink);
+  border-radius: 6px 5px 7px 5px;
+  background: var(--card);
+  font-family: var(--font);
+  font-size: 12px;
+  font-weight: 800;
+  color: var(--ink);
+}
+
+.slot-ico {
+  display: inline-grid;
+  place-items: center;
+  width: 34px;
+  height: 34px;
+  flex: none;
+}
+
+.slot-ico svg {
+  width: 34px;
+  height: 34px;
+}
+
+.slot-ico.empty {
+  border: 2px dashed var(--ink-soft);
+  border-radius: 50% 46% 52% 48% / 48% 52% 46% 50%;
+  width: 28px;
+  height: 28px;
+}
+
+.slot-name {
+  flex: 1;
+  min-width: 0;
+  line-height: 1.1;
+}
+
+.slot-name.muted {
+  color: var(--ink-soft);
+}
+
+.slot-n {
+  font-variant-numeric: tabular-nums;
+  color: var(--ink-soft);
+}
+
+.slot-clear {
+  position: absolute;
+  top: 3px;
+  right: 4px;
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  border: 0;
+  background: none;
+  font: 800 18px/1 var(--font);
+  color: var(--ink-soft);
+  cursor: pointer;
+}
+
+.slot-clear:hover {
+  color: var(--danger);
+}
+
+.shop-list {
+  list-style: none;
+  margin: 0 0 16px;
+  padding: 0;
+  max-height: min(46vh, 392px);
+  overflow: auto;
+  border: var(--rule);
+  border-radius: var(--blob-a);
+  background: #fff;
+  text-align: left;
+  overscroll-behavior: contain;
+}
+
+.shop-item {
+  display: grid;
+  grid-template-columns: 46px 1fr auto;
+  grid-template-areas:
+    'ico text owned'
+    'ico actions actions';
+  align-items: center;
+  column-gap: 10px;
+  row-gap: 4px;
+  padding: 9px 12px 8px;
+  border-bottom: 2px dashed rgba(43, 38, 34, 0.28);
+}
+
+.shop-item:last-child {
+  border-bottom: 0;
+}
+
+.shop-list.is-entering .shop-item {
+  animation: shop-row-in 0.34s cubic-bezier(0.34, 1.3, 0.64, 1) both;
+  animation-delay: calc(var(--i, 0) * 40ms + 80ms);
+}
+
+@keyframes shop-row-in {
+  from {
+    opacity: 0;
+    transform: translateX(14px) rotate(0.8deg);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+.item-ico {
+  grid-area: ico;
+  width: 46px;
+  height: 46px;
+}
+
+.item-ico svg {
+  width: 46px;
+  height: 46px;
+}
+
+.item-text {
+  grid-area: text;
+  min-width: 0;
+  line-height: 1.15;
+}
+
+.item-text b {
+  font-size: 17px;
+  font-weight: 800;
+}
+
+.item-text small {
+  display: block;
+  color: var(--ink-soft);
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.p-tag {
+  display: inline-block;
+  margin-left: 6px;
+  padding: 0 6px;
+  border: 1.5px solid var(--ink-soft);
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 800;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--ink-soft);
+  vertical-align: 0.15em;
+}
+
+.item-owned {
+  grid-area: owned;
+  align-self: start;
+  font-weight: 800;
+  font-size: 16px;
+  font-variant-numeric: tabular-nums;
+}
+
+.item-actions {
+  grid-area: actions;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.buy-btn,
+.equip-btn {
+  font-family: var(--font);
+  font-weight: 800;
+  color: var(--ink);
+  border: 2px solid var(--ink);
+  cursor: pointer;
+  transition: transform 0.08s ease, box-shadow 0.08s ease;
+}
+
+.buy-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 3px 12px 2px 6px;
+  font-size: 15px;
+  font-variant-numeric: tabular-nums;
+  border-radius: var(--blob-b);
+  background: var(--ochre);
+  box-shadow: 2px 3px 0 var(--ink);
+}
+
+.buy-btn .crumb-ico {
+  width: 18px;
+  height: 18px;
+}
+
+.equip-pair {
+  display: inline-flex;
+  gap: 5px;
+}
+
+.equip-btn {
+  width: 30px;
+  height: 28px;
+  padding: 0;
+  font-size: 14px;
+  border-radius: 52% 48% 50% 50% / 50% 52% 48% 50%;
+  background: var(--card);
+  box-shadow: 1px 2px 0 var(--ink);
+}
+
+.equip-btn.is-on {
+  background: var(--teal);
+  color: var(--card);
+}
+
+.buy-btn:active:not(:disabled),
+.equip-btn:active:not(:disabled) {
+  transform: translate(1px, 2px);
+  box-shadow: 0 0 0 var(--ink);
+}
+
+.buy-btn:disabled,
+.equip-btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+  box-shadow: none;
+}
+
+.crumbs-earned {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  margin: -8px 0 16px;
+  font-weight: 800;
+  font-size: 17px;
+  color: var(--ink);
+}
+
+/* ---------- In-match power slots ---------- */
+.power-hud {
+  position: absolute;
+  left: 50%;
+  bottom: max(16px, env(safe-area-inset-bottom));
+  transform: translateX(-50%);
+  display: flex;
+  gap: 12px;
+}
+
+.power-hud[hidden] {
+  display: none;
+}
+
+.power-slot {
+  position: relative;
+  display: grid;
+  place-items: center;
+  width: 64px;
+  height: 64px;
+  padding: 0;
+  border: 0;
+  background: none;
+  cursor: pointer;
+  touch-action: none;
+}
+
+.p-ring {
+  position: absolute;
+  inset: 0;
+  width: 64px;
+  height: 64px;
+  transform: rotate(-90deg);
+  overflow: visible;
+}
+
+.p-ring-bg {
+  fill: var(--card);
+  stroke: var(--ink);
+  stroke-width: 2.6;
+}
+
+.p-ring-fg {
+  fill: none;
+  stroke: var(--ink-soft);
+  stroke-width: 5;
+  stroke-linecap: round;
+  stroke-dasharray: 169.6;
+  stroke-dashoffset: 169.6;
+}
+
+.power-slot.is-active .p-ring-fg {
+  stroke: var(--teal);
+}
+
+.power-slot.is-cooling .p-ico {
+  opacity: 0.5;
+}
+
+.power-slot.is-empty .p-ico,
+.power-slot.is-none .p-ico {
+  opacity: 0.32;
+}
+
+.power-slot.is-ready .p-ring-bg {
+  fill: var(--ochre-tint);
+}
+
+.power-slot.is-active .p-ring-bg {
+  fill: #d7ece7;
+}
+
+.power-slot.is-active .p-ico {
+  animation: power-pulse 0.9s ease-in-out infinite;
+}
+
+@keyframes power-pulse {
+  0%,
+  100% {
+    transform: scale(1);
+  }
+  50% {
+    transform: scale(1.08) rotate(-3deg);
+  }
+}
+
+.p-ico {
+  position: relative;
+  width: 40px;
+  height: 40px;
+}
+
+.p-ico svg {
+  width: 40px;
+  height: 40px;
+}
+
+.power-slot .p-key {
+  position: absolute;
+  top: -6px;
+  left: -6px;
+}
+
+.p-count {
+  position: absolute;
+  bottom: -8px;
+  right: -10px;
+  padding: 0 6px;
+  border: 2px solid var(--ink);
+  border-radius: var(--blob-b);
+  background: var(--card);
+  font-weight: 800;
+  font-size: 12px;
+  line-height: 1.35;
+  font-variant-numeric: tabular-nums;
+  color: var(--ink);
+}
+
+.p-count:empty {
+  display: none;
+}
+
+.power-slot:active .p-ring-bg {
+  fill: var(--ochre);
+}
+
+@media (pointer: coarse) {
+  .power-hud {
+    left: auto;
+    right: max(24px, env(safe-area-inset-right));
+    bottom: max(112px, calc(env(safe-area-inset-bottom) + 96px));
+    transform: none;
+  }
+
+  .power-slot .p-key {
+    display: none;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  #menuScreen .screen-card,
+  .shop-card,
+  .buy-btn,
+  .equip-btn {
+    transition: none;
+  }
+
+  #menuScreen[hidden] .screen-card,
+  .shop-screen[hidden] .shop-card {
+    transform: none;
+  }
+
+  .shop-list.is-entering .shop-item,
+  .power-slot.is-active .p-ico {
+    animation: none;
+  }
+}
+
 /* Custom panel shapes: ui/ink.ts draws the border, paper fill, grain and hard shadow
    into ::after, so these elements keep their layout and only lose the template frame. */
 [data-ink] {

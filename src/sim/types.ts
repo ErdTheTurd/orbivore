@@ -78,6 +78,27 @@ export interface BeaconState {
   mass: number;
 }
 
+/** Active power-up timers (seconds remaining) and match loadout on an owner. */
+export interface OwnerPowers {
+  /** Equipped power ids for this match (host-validated). */
+  loadout: [string | null, string | null];
+  /** Remaining charges for the two equipped slots this match. */
+  charges: [number, number];
+  /** Per-slot cooldown remaining (seconds). */
+  cooldown: [number, number];
+  dash: number;
+  magnet: number;
+  shield: number;
+  ghost: number;
+  gulp: number;
+  /** Rewind still available this life/match. */
+  rewindReady: boolean;
+  /** Death pose for rewind. */
+  deathX: number;
+  deathY: number;
+  deathMass: number;
+}
+
 export interface OwnerState {
   id: number;
   name: string;
@@ -92,6 +113,25 @@ export interface OwnerState {
   sid?: string;
   /** Teams mode only; null in free-for-all. */
   team: TeamId | null;
+  /** Power-up loadout + active timers; omitted on legacy snapshots. */
+  powers?: OwnerPowers;
+}
+
+export function defaultOwnerPowers(): OwnerPowers {
+  return {
+    loadout: [null, null],
+    charges: [0, 0],
+    cooldown: [0, 0],
+    dash: 0,
+    magnet: 0,
+    shield: 0,
+    ghost: 0,
+    gulp: 0,
+    rewindReady: false,
+    deathX: 0,
+    deathY: 0,
+    deathMass: 0,
+  };
 }
 
 export interface WorldSnapshot {
@@ -154,5 +194,6 @@ export type SimEvent =
   | { type: 'death'; ownerId: number; x: number; y: number; mass: number }
   | { type: 'spawn'; ownerId: number; x: number; y: number }
   | { type: 'virusPop'; ownerId: number; cellId: number; x: number; y: number }
+  | { type: 'power'; ownerId: number; power: string; x: number; y: number }
   | { type: 'splitDenied'; ownerId: number; reason: 'mass' | 'maxCells' }
   | { type: 'ejectDenied'; ownerId: number; reason: 'mass' };

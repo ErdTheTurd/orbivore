@@ -30,7 +30,7 @@ async function waitFor(fn, timeoutMs) {
   return false;
 }
 
-async function openToLobby(browser, name, mode = 'ffa') {
+async function openToLobby(browser, name, mode = 'ffa', prep = null) {
   const ctx = await browser.newContext({ viewport: { width: 1280, height: 720 } });
   const page = await ctx.newPage();
   const client = { name, page, ctx, errors: [] };
@@ -47,6 +47,7 @@ async function openToLobby(browser, name, mode = 'ffa') {
   }, ROOM_START);
   await page.fill('#nickInput', name);
   await page.evaluate((m) => window.__orbivore.setMode(m), mode);
+  if (prep) await prep(page);
   await page.click('#playOnlineBtn');
   const ok = await waitFor(async () => page.evaluate(() => window.__orbivore.getPhase() === 'lobby'), 20000);
   if (!ok) throw new Error(`${name} did not reach lobby`);
@@ -1052,6 +1053,305 @@ async function main() {
     } finally {
       await alpha.ctx.close().catch(() => {});
       await bravo.ctx.close().catch(() => {});
+    }
+  }
+
+  // Power-up shop: wallet persistence, buy/equip UI, solo activation, shield/rewind/head start.
+  {
+    const ctx = await browser.newContext({ viewport: { width: 1280, height: 720 } });
+    const page = await ctx.newPage();
+    const errors = [];
+    page.on('pageerror', (e) => errors.push(`pageerror: ${e.message}`));
+    const ready = () => page.waitForFunction(() => !!window.__orbivore, null, { timeout: 15000 });
+    const wallet = () => page.evaluate(() => window.__orbivore.getWallet());
+    const powers = () => page.evaluate(() => window.__orbivore.getPowers());
+    await page.goto(BASE, { waitUntil: 'load' });
+    await ready();
+    await page.evaluate(() =>
+      window.__orbivore.setWallet({
+        crumbs: 600,
+        charges: { dash: 0, magnet: 0, shield: 0, headstart: 0, ghost: 0, gulp: 0, rewind: 0 },
+        equipped: [null, null],
+      }),
+    );
+    await page.reload({ waitUntil: 'load' });
+    await ready();
+    const seeded = await wallet();
+    check('crumb wallet seeds and survives reload', seeded.crumbs === 600, `crumbs=${seeded.crumbs}`);
+    const menuCrumbs = await page.evaluate(() => document.querySelector('#menuCrumbs')?.textContent?.trim());
+    check('menu shows the crumb balance', menuCrumbs === '600', `menu="${menuCrumbs}"`);
+
+    await page.click('#shopBtn');
+    const shopOpen = await waitFor(
+      () => page.evaluate(() => !document.querySelector('#shopScreen').hidden && document.querySelector('#menuScreen').hidden),
+      3000,
+    );
+    const listing = await page.evaluate(() =>
+      [...document.querySelectorAll('#shopList .shop-item')].map((li) => ({
+        id: li.dataset.power,
+        svg: !!li.querySelector('.item-ico svg path, .item-ico svg circle, .item-ico svg ellipse'),
+      })),
+    );
+    check(
+      'shop opens from the menu and lists all seven powers with SVG icons',
+      shopOpen && listing.length === 7 && listing.every((l) => l.svg),
+      listing.map((l) => l.id).join(','),
+    );
+    for (const id of ['dash', 'shield', 'rewind']) await page.click(`[data-buy="${id}"]`);
+    // Buys auto-fill empty slots (dash→1, shield→2); then move rewind in and shield back via the equip toggles.
+    await page.click('[data-equip="rewind"][data-slot="1"]');
+    await page.click('[data-equip="shield"][data-slot="1"]');
+    await page.evaluate(() => {
+      document.querySelector('#shopList').scrollTop = 0;
+    });
+    await sleep(500);
+    await page.screenshot({ path: `${OUT}/shop-menu.png`, fullPage: true });
+    const bought = await wallet();
+    check(
+      'buying spends crumbs and adds charges',
+      bought.crumbs === 600 - 28 - 55 - 70 && bought.charges.dash === 1 && bought.charges.shield === 1 && bought.charges.rewind === 1,
+      JSON.stringify(bought),
+    );
+    check('equip slots 1/2 hold Dash and Bubble Shield', bought.equipped[0] === 'dash' && bought.equipped[1] === 'shield', JSON.stringify(bought.equipped));
+    await page.reload({ waitUntil: 'load' });
+    await ready();
+    const reloaded = await wallet();
+    check(
+      'purchases and loadout persist across reload',
+      reloaded.crumbs === bought.crumbs && reloaded.equipped.join() === 'dash,shield' && reloaded.charges.rewind === 1,
+      JSON.stringify(reloaded),
+    );
+
+    await page.fill('#nickInput', 'Shopper');
+    await page.click('#playBtn');
+    await waitFor(() => page.evaluate(() => window.__orbivore.getPhase() === 'playing'), 8000);
+    await sleep(300);
+    const hudShown = await page.evaluate(() => {
+      const hud = document.querySelector('#powerHud');
+      return !hud.hidden && document.querySelectorAll('#powerHud .power-slot .p-ico svg').length === 2;
+    });
+    check('in-match power HUD shows both equipped slots', hudShown);
+    const loadout = await powers();
+    check(
+      'solo match starts with the equipped loadout',
+      loadout?.loadout?.join() === 'dash,shield' && loadout.charges.join() === '1,1',
+      JSON.stringify(loadout),
+    );
+
+    const speedOf = () =>
+      page.evaluate(() => {
+        const o = window.__orbivore;
+        const pc = o.game.world.playerCentroid();
+        o.aimAt(pc.x + 700, pc.y);
+        const c = o.game.world.playerCells()[0];
+        return c ? Math.hypot(c.vx, c.vy) : 0;
+      });
+    await speedOf();
+    await sleep(400);
+    const cruise = await speedOf();
+    await page.keyboard.press('Digit1');
+    await sleep(160);
+    const dashSpeed = await speedOf();
+    const afterDash = await powers();
+    check(
+      'key 1 fires Dash: timer runs and speed jumps',
+      afterDash.dash > 0 && dashSpeed > cruise * 1.6,
+      `dashT=${afterDash.dash?.toFixed(2)} cruise=${cruise.toFixed(0)} dash=${dashSpeed.toFixed(0)}`,
+    );
+    check(
+      'Dash spends the match charge, starts cooldown, and consumes a wallet charge',
+      afterDash.charges[0] === 0 && afterDash.cooldown[0] > 3 && (await wallet()).charges.dash === 0,
+      JSON.stringify({ charges: afterDash.charges, cd: afterDash.cooldown }),
+    );
+    await page.keyboard.press('Digit1');
+    await sleep(120);
+    check('Dash cannot fire again without charges', (await powers()).charges[0] === 0);
+
+    await page.keyboard.press('Digit2');
+    await sleep(150);
+    const shielded = await page.evaluate(() => {
+      const w = window.__orbivore.game.world;
+      const me = w.localOwnerId;
+      const pc = w.playerCells()[0];
+      const bot = w.cells.find((c) => c.ownerId !== me);
+      if (!pc || !bot) return { ok: false, reason: 'missing cells' };
+      pc.spawnProtect = 0;
+      bot.spawnProtect = 0;
+      bot.mass = 900;
+      bot.x = pc.x;
+      bot.y = pc.y;
+      for (let i = 0; i < 6; i++) w.step(new Map());
+      const alive = w.playerCells().length > 0;
+      // Park the bot away so the screenshot shows the shield, not a pile-up.
+      bot.x = Math.min(w.width - 200, pc.x + 1600);
+      return { ok: alive, shield: w.playerOwner().powers.shield };
+    });
+    check('Bubble Shield (key 2) blocks being eaten', shielded.ok && shielded.shield > 0, JSON.stringify(shielded));
+    await sleep(250);
+    await page.screenshot({ path: `${OUT}/powerup-inmatch.png`, fullPage: true });
+    const hudActive = await page.evaluate(() => !!document.querySelector('#powerSlot1.is-active'));
+    check('HUD marks the active slot with its timer ring', hudActive);
+
+    const rewound = await page.evaluate(() => {
+      const w = window.__orbivore.game.world;
+      const me = w.localOwnerId;
+      w.setOwnerLoadout(me, ['rewind', null], [1, 0]);
+      const pc = w.playerCells()[0];
+      const bot = w.cells.find((c) => c.ownerId !== me);
+      w.cells = w.cells.filter((c) => c.ownerId !== me || c.id === pc.id);
+      pc.spawnProtect = 0;
+      pc.mass = 120;
+      w.playerOwner().score = 120;
+      bot.spawnProtect = 0;
+      bot.mass = 900;
+      bot.x = pc.x;
+      bot.y = pc.y;
+      const deathX = pc.x;
+      const deathY = pc.y;
+      const ready = w.playerOwner().powers.rewindReady;
+      w.step(new Map());
+      const cells = w.playerCells();
+      const p = w.playerOwner().powers;
+      const back = cells[0];
+      bot.x = Math.min(w.width - 200, deathX + 1800);
+      return {
+        ready,
+        alive: cells.length > 0 && w.playerOwner().alive,
+        rewindReady: p.rewindReady,
+        mass: back ? Math.round(back.mass) : 0,
+        near: back ? Math.round(Math.hypot(back.x - deathX, back.y - deathY)) : -1,
+      };
+    });
+    check(
+      'Rewind respawns at the death pose once, keeping clamped mass',
+      rewound.ready && rewound.alive && !rewound.rewindReady && rewound.mass >= 52 && rewound.mass <= 58 && rewound.near < 60,
+      JSON.stringify(rewound),
+    );
+
+    const before = (await wallet()).crumbs;
+    await page.evaluate(() => window.__orbivore.killPlayer());
+    await waitFor(() => page.evaluate(() => window.__orbivore.getPhase() === 'dead'), 4000);
+    const award = await page.evaluate(() => window.__orbivore.getLastAward());
+    const earnedText = await page.evaluate(() => document.querySelector('#crumbsEarnedText')?.textContent ?? '');
+    const afterDeath = await wallet();
+    check(
+      'death awards crumbs and shows them on the death screen',
+      award?.gained > 0 && afterDeath.crumbs === before + award.gained && earnedText.includes(`+${award.gained}`),
+      `award=${JSON.stringify(award)} text="${earnedText}"`,
+    );
+    await page.reload({ waitUntil: 'load' });
+    await ready();
+    const persisted = await wallet();
+    check('earned crumbs persist after reload', persisted.crumbs === afterDeath.crumbs, `crumbs=${persisted.crumbs}`);
+
+    await page.evaluate(() =>
+      window.__orbivore.setWallet({ charges: { headstart: 1 }, equipped: ['headstart', null] }),
+    );
+    await page.click('#playBtn');
+    await waitFor(() => page.evaluate(() => window.__orbivore.getPhase() === 'playing'), 8000);
+    const head = await page.evaluate(() => ({
+      mass: window.__orbivore.game.world.playerCells()[0]?.mass ?? 0,
+      wallet: window.__orbivore.getWallet().charges.headstart,
+    }));
+    check('Head Start spawns bigger and spends its charge', head.mass >= 32 && head.mass < 42 && head.wallet === 0, JSON.stringify(head));
+    check('power-up solo flow has no runtime errors', errors.length === 0, errors.slice(0, 3).join(' | '));
+    await ctx.close();
+  }
+
+  // Power-ups online: loadout claims reach the host, host-authoritative timers sync to guests.
+  {
+    const seed = (equipped, charges) => async (page) => {
+      await page.evaluate(
+        ({ equipped, charges }) =>
+          window.__orbivore.setWallet({
+            crumbs: 0,
+            charges: { dash: 0, magnet: 0, shield: 0, headstart: 0, ghost: 0, gulp: 0, rewind: 0, ...charges },
+            equipped,
+          }),
+        { equipped, charges },
+      );
+    };
+    const a = await openToLobby(browser, 'PowHost', 'ffa', seed(['shield', 'dash'], { shield: 2, dash: 1 }));
+    const b = await openToLobby(browser, 'PowGuest', 'ffa', seed(['shield', 'dash'], { shield: 2, dash: 1 }));
+    try {
+      await waitFor(async () => {
+        const snaps = await Promise.all([lobbySnap(a), lobbySnap(b)]);
+        return snaps.every((s) => s.lobby && s.lobby.players.length >= 2);
+      }, 12000);
+      await startMatchFromLobby(a);
+      await waitFor(async () => {
+        const snaps = await Promise.all([snap(a), snap(b)]);
+        return snaps.every((s) => s.phase === 'playing' && s.pc);
+      }, 15000);
+      await sleep(900);
+      const hostIsA = await a.page.evaluate(() => !!window.__orbivore.game.roomInfo()?.hosting);
+      const host = hostIsA ? a : b;
+      const guest = hostIsA ? b : a;
+      const ownerPowers = (client, which) =>
+        client.page.evaluate((which) => {
+          const w = window.__orbivore.game.world;
+          const o = w.owners.find((x) => x.isPlayer && (which === 'me' ? x.id === w.localOwnerId : x.id !== w.localOwnerId));
+          return o?.powers ? JSON.parse(JSON.stringify(o.powers)) : null;
+        }, which);
+
+      const claimed = await waitFor(async () => {
+        const p = await ownerPowers(host, 'other');
+        return p?.loadout?.join() === 'shield,dash' && p.charges.join() === '2,1';
+      }, 4000);
+      check('guest loadout claim reaches the host sim', claimed, JSON.stringify(await ownerPowers(host, 'other')));
+
+      await host.page.evaluate(() => window.__orbivore.activatePower(0));
+      const guestSeesShield = await waitFor(async () => ((await ownerPowers(guest, 'other'))?.shield ?? 0) > 0, 2500);
+      check('host Bubble Shield timer is visible on the guest', guestSeesShield, JSON.stringify(await ownerPowers(guest, 'other')));
+
+      await guest.page.evaluate(() => window.__orbivore.activatePower(1));
+      const hostSawDash = await waitFor(async () => {
+        const p = await ownerPowers(host, 'other');
+        return p?.charges?.[1] === 0 && p.cooldown[1] > 0;
+      }, 2500);
+      check('guest pwr action fires Dash on the host (charge spent, cooldown set)', hostSawDash);
+      const guestWalletSpent = await waitFor(
+        () => guest.page.evaluate(() => window.__orbivore.getWallet().charges.dash === 0),
+        2500,
+      );
+      check('guest wallet charge is consumed once the host confirms', guestWalletSpent);
+
+      await guest.page.evaluate(() => window.__orbivore.activatePower(0));
+      const guestShield = await waitFor(async () => ((await ownerPowers(guest, 'me'))?.shield ?? 0) > 0, 2500);
+      await guest.page.evaluate(() => window.__orbivore.activatePower(0));
+      await sleep(400);
+      const hostView = await ownerPowers(host, 'other');
+      check(
+        'host enforces cooldown: a second shield press is rejected',
+        guestShield && hostView?.charges?.[0] === 1 && hostView.cooldown[0] > 10,
+        JSON.stringify(hostView),
+      );
+      const guestSafe = await host.page.evaluate(() => {
+        const w = window.__orbivore.game.world;
+        const guestOwner = w.owners.find((o) => o.isPlayer && o.id !== w.localOwnerId);
+        const prey = w.cells.find((c) => c.ownerId === guestOwner.id);
+        const eater = w.cells.find((c) => c.ownerId === w.localOwnerId);
+        if (!prey || !eater) return { ok: false, reason: 'missing cells' };
+        prey.spawnProtect = 0;
+        eater.spawnProtect = 0;
+        eater.mass = 900;
+        eater.x = prey.x;
+        eater.y = prey.y;
+        for (let i = 0; i < 6; i++) w.step(new Map());
+        const ok = w.cells.some((c) => c.ownerId === guestOwner.id);
+        eater.x = Math.min(w.width - 300, prey.x + 1500);
+        eater.mass = 60;
+        return { ok, shield: guestOwner.powers.shield };
+      });
+      check('host sim honours a guest shield (guest cannot be eaten)', guestSafe.ok, JSON.stringify(guestSafe));
+      await sleep(200);
+      await guest.page.screenshot({ path: `${OUT}/powerup-online-guest.png`, fullPage: true });
+      for (const c of [host, guest]) {
+        check(`${c.name} power-up online run has no runtime errors`, c.errors.length === 0, c.errors.slice(0, 3).join(' | '));
+      }
+    } finally {
+      await a.ctx.close().catch(() => {});
+      await b.ctx.close().catch(() => {});
     }
   }
 

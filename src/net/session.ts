@@ -23,6 +23,8 @@ import {
   foodTuple,
   hotspotTuple,
   ownerBeacons,
+  powersChangeKey,
+  powersTuples,
   rosterFor,
   virusTuple,
   type ActionKind,
@@ -51,6 +53,21 @@ export interface SessionCallbacks {
 
 const ACTION_QUEUE_CAP = 8;
 const EVENT_QUEUE_CAP = 96;
+
+export interface LoadoutClaim {
+  l: (string | null)[];
+  n: number[];
+}
+
+function sanitizeClaim(msg: ActionMsg): LoadoutClaim | null {
+  if (!Array.isArray(msg.l)) return null;
+  const l = [0, 1].map((i) => (typeof msg.l![i] === 'string' ? (msg.l![i] as string).slice(0, 16) : null));
+  const n = [0, 1].map((i) => {
+    const v = Array.isArray(msg.n) ? Number(msg.n[i]) : 1;
+    return Number.isFinite(v) ? Math.max(0, Math.min(9, Math.floor(v))) : 0;
+  });
+  return { l, n };
+}
 
 function randomSid(): string {
   const bytes = new Uint8Array(12);
@@ -111,6 +128,10 @@ export class OnlineSession {
   private lastFullAt = 0;
   private snapCount = 0;
   private lastSent = { dx: 0, dy: 0, at: 0 };
+  /** First loadout claim per sid wins for this room (every peer keeps them for host migration). */
+  private loadoutClaims = new Map<string, LoadoutClaim>();
+  private freshLoadouts: string[] = [];
+  private lastPowersKey = '';
 
   matchPhase: MatchPhase | 'unknown' = 'unknown';
   startsAt = 0;
@@ -230,6 +251,7 @@ export class OnlineSession {
       for (const sid of left) {
         this.remoteDir.delete(sid);
         this.actionQueue.delete(sid);
+        this.loadoutClaims.delete(sid);
       }
       this.respawnQueue = this.respawnQueue.filter((s) => !left.includes(s));
     }
@@ -371,15 +393,48 @@ export class OnlineSession {
       if (this.isHost) this.callbacks.onStartRequest(msg.s);
       return;
     }
+    if (msg.a === 'loadout') {
+      const claim = sanitizeClaim(msg);
+      if (claim) this.recordLoadout(msg.s, claim);
+      return;
+    }
     if (!this.isHost) return;
     if (msg.a === 'respawn') {
       this.respawnQueue.push(msg.s);
       return;
     }
-    if (msg.a !== 'split' && msg.a !== 'eject') return;
+    if (msg.a !== 'split' && msg.a !== 'eject' && msg.a !== 'pwr0' && msg.a !== 'pwr1') return;
     const q = this.actionQueue.get(msg.s) ?? [];
     if (q.length < ACTION_QUEUE_CAP) q.push(msg.a);
     this.actionQueue.set(msg.s, q);
+  }
+
+  private recordLoadout(sid: string, claim: LoadoutClaim): void {
+    if (this.loadoutClaims.has(sid)) return;
+    this.loadoutClaims.set(sid, claim);
+    this.freshLoadouts.push(sid);
+  }
+
+  /** Loadout claimed by `sid` (including this peer's own), if any. */
+  loadoutFor(sid: string): LoadoutClaim | undefined {
+    return this.loadoutClaims.get(sid);
+  }
+
+  /** Host: sids whose claim arrived since the last drain. */
+  drainLoadouts(): string[] {
+    const out = this.freshLoadouts;
+    this.freshLoadouts = [];
+    return out;
+  }
+
+  /** Announce this player's match loadout. Safe to repeat; the first claim per sid sticks. */
+  sendLoadout(l: (string | null)[], n: number[]): void {
+    const claim = sanitizeClaim({ s: this.sid, a: 'loadout', l, n });
+    if (!claim) return;
+    this.recordLoadout(this.sid, claim);
+    if (!this.channel) return;
+    const payload: ActionMsg = { s: this.sid, a: 'loadout', l: claim.l, n: claim.n };
+    void this.channel.send({ type: 'broadcast', event: 'act', payload });
   }
 
   /** Client: sends the sampled intent. Direction is throttled; split and eject are one-shot messages. */
@@ -387,6 +442,8 @@ export class OnlineSession {
     if (!this.channel || this.isHost) return;
     if (intent.split) this.sendAction('split');
     if (intent.eject) this.sendAction('eject');
+    if (intent.power0) this.sendAction('pwr0');
+    if (intent.power1) this.sendAction('pwr1');
     const now = performance.now();
     const dx = round2(clampDir(intent.dirX));
     const dy = round2(clampDir(intent.dirY));
@@ -433,11 +490,15 @@ export class OnlineSession {
           queue.splice(ei, 1);
         }
       }
+      const power0 = takeAction(queue, 'pwr0');
+      const power1 = takeAction(queue, 'pwr1');
       out.set(ownerId, {
         dirX: fresh && dir ? dir.dx : 0,
         dirY: fresh && dir ? dir.dy : 0,
         split,
         eject,
+        power0,
+        power1,
       });
     }
     return out;
@@ -478,10 +539,13 @@ export class OnlineSession {
     const visible = foodInHumanAoi(world, this.humanFocus);
     const fa: FoodTuple[] = [];
     if (!full) {
+      // Magnet-moved pellets are re-sent so clients see them sweep in.
+      const moved = world.movedFood;
       for (const f of visible) {
-        if (!this.knownFood.has(f.id)) fa.push(foodTuple(f));
+        if (!this.knownFood.has(f.id) || moved.has(f.id)) fa.push(foodTuple(f));
       }
     }
+    world.movedFood.clear();
     const visibleIds = new Set(visible.map((f) => f.id));
     const fr: number[] = [];
     if (!full) {
@@ -505,6 +569,13 @@ export class OnlineSession {
     // Low-rate owner centroids so off-screen arrows stay accurate without bloating every snap.
     if (full || this.snapCount % NET.beaconEvery === 0) {
       msg.fb = ownerBeacons(world).map(beaconTuple);
+    }
+    // Power state: immediately when a loadout/charge/timer flips, otherwise at beacon cadence.
+    const pw = powersTuples(world);
+    const pwKey = powersChangeKey(pw);
+    if (full || pwKey !== this.lastPowersKey || this.snapCount % NET.beaconEvery === 0) {
+      msg.pw = pw;
+      this.lastPowersKey = pwKey;
     }
     if (full) {
       msg.full = { f: visible.map(foodTuple), v: world.viruses.map(virusTuple) };
@@ -577,6 +648,14 @@ function foodInHumanAoi(world: World, focus: Map<number, HumanFocus>): FoodState
     hubs.push({ x: cx, y: cy, r2 });
   }
   return world.food.filter((f) => hubs.some((h) => (f.x - h.x) ** 2 + (f.y - h.y) ** 2 <= h.r2));
+}
+
+function takeAction(queue: ActionKind[] | undefined, kind: ActionKind): boolean {
+  if (!queue?.length) return false;
+  const i = queue.indexOf(kind);
+  if (i < 0) return false;
+  queue.splice(i, 1);
+  return true;
 }
 
 function subscribeWithin(ch: RealtimeChannel, ms: number): Promise<boolean> {
